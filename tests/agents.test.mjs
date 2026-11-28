@@ -83,19 +83,19 @@ test('Agent installer rejects conflicts by default and preserves an explicit bac
 // sees a child that died mid-write and reports AGY_INPUT_FAILED. These two tests
 // pin the check that names the real cause instead.
 test('the templates a request can reach are derived from the effective config', () => {
-  // dsh-owned pins the executor; an image-bearing request swaps in the image
-  // preset, so only an experimental image mode adds the second template.
+  // dsh-owned runs the default AGY agent, so no bundled template is required
+  // anymore; only an experimental image mode adds the image preset.
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'off' }).map(entry => entry.agentName),
-    ['dsh-agy-mcp-executor'],
+    [],
   )
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'experimental' }).map(entry => entry.agentName),
-    ['dsh-agy-mcp-executor', 'dsh-agy-image-view'],
+    ['dsh-agy-image-view'],
   )
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned' }).map(entry => entry.agentName),
-    ['dsh-agy-mcp-executor'],
+    [],
   )
 
   // A configured preset or a configured agent name both resolve to a bundled
@@ -122,7 +122,8 @@ test('a missing Agent template is reported before AGY is started', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-agent-missing-'))
   try {
     const wanted = agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'experimental' })
-    const missing = await findMissingAgentTemplates([wanted[1].preset], directory)
+    assert.deepEqual(wanted.map(entry => entry.agentName), ['dsh-agy-image-view'])
+    const missing = await findMissingAgentTemplates([wanted[0].preset], directory)
     assert.equal(missing.length, 1)
     assert.equal(missing[0].agentName, 'dsh-agy-image-view')
     assert.equal(missing[0].targetPath, join(directory, 'dsh-agy-image-view.md'))
@@ -130,10 +131,10 @@ test('a missing Agent template is reported before AGY is started', async () => {
     // Installing the template clears the report, and a directory holding only
     // the file (no template contents) is enough: presence is the whole contract.
     await installAgentPreset({ preset: 'image-view', directory, apply: true })
-    assert.deepEqual(await findMissingAgentTemplates([wanted[1].preset], directory), [])
+    assert.deepEqual(await findMissingAgentTemplates([wanted[0].preset], directory), [])
 
     await rm(join(directory, 'dsh-agy-image-view.md'))
-    assert.equal((await findMissingAgentTemplates([wanted[1].preset], directory)).length, 1)
+    assert.equal((await findMissingAgentTemplates([wanted[0].preset], directory)).length, 1)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

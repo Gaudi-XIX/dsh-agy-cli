@@ -3,7 +3,7 @@ import { redactText } from './redact.js'
 
 export interface AgyDiagnosticOptions {
   executable?: string
-  expectedAgent?: string
+  expectedAgent?: string | undefined
   minimumVersion?: string
   timeoutMs?: number
   runCommand?: AgyDiagnosticCommand

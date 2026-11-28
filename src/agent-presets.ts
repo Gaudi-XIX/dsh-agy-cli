@@ -125,8 +125,9 @@ export function agentTemplatesForRequest(options: {
   }
 
   if (options.toolPolicy === 'dsh-owned') {
-    const executor = getAgentPreset('mcp-executor')
-    push(executor, executor?.agentName)
+    // dsh-owned runs the default AGY agent behind the hook gate sandbox; no
+    // mcp-executor template is required anymore. The experimental image path
+    // still needs its image-view template.
     if (options.imageInput === 'experimental') {
       const image = getAgentPreset('image-view')
       push(image, image?.agentName)

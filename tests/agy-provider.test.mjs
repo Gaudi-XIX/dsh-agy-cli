@@ -9,7 +9,10 @@ import { AgyAdapter } from '../lib/provider/agy.js'
 import { SessionRegistry } from '../lib/session/store.js'
 import { FileSessionStore } from '../lib/session/file-store.js'
 import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
+import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
+
+const sandboxDir = hookGateSandboxDir()
 
 function result(exitCode = 0) {
   return {
@@ -436,7 +439,9 @@ test('a history-only image turn keeps the normal agent', async () => {
   })) {}
 
   assert.ok(captured.length > 0, 'one-shot request must be captured')
-  assert.equal(captured[0]?.agent, 'dsh-agy-mcp-executor')
+  // A history-only image turn keeps the default agent, which means no --agent
+  // at all: only a turn that actually carries images swaps in the view template.
+  assert.equal(captured[0]?.agent, undefined)
   assert.equal(captured[0]?.mode, undefined)
 })
 
@@ -804,11 +809,13 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     tools: [readFileTool],
   })) chunks.push(chunk)
 
-  // DSH-owned requests run under the MCP executor template: AGY's own tools are
-  // removed there, so the DSH catalogue is the only way to act.
-  assert.equal(captured[0]?.agent, 'dsh-agy-mcp-executor')
+  // DSH-owned requests run the default AGY agent behind the hook gate sandbox:
+  // the gate denies every built-in tool, so the DSH catalogue is the only way
+  // to act, and cwd points at the sandbox that carries hooks.json/AGENTS.md.
+  assert.equal(captured[0]?.agent, undefined)
+  assert.equal(captured[0]?.disableSlashCommands, true)
   assert.equal(Object.hasOwn(captured[0] ?? {}, 'jsonSchemaPath'), false)
-  assert.equal(Object.hasOwn(captured[0] ?? {}, 'cwd'), false)
+  assert.equal(captured[0]?.cwd, sandboxDir)
   assert.equal(Object.hasOwn(captured[0] ?? {}, 'addDirs'), false)
   assert.equal(Object.hasOwn(captured[0] ?? {}, 'mode'), false)
   assert.equal(JSON.stringify(captured[0] ?? {}).includes('dangerously-skip-permissions'), false)

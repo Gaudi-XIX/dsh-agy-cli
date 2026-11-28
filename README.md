@@ -47,7 +47,7 @@
 | 1 | 非网页逆向 | 通信基于 AGY 1.1.15 `stream-json` NDJSON 协议（`src/agy/persistent-transport.ts`），不解析网页流量。 |
 | 2 | 零二进制篡改 | 仅直接 `spawn` 官方 `agy.exe`（Windows 下经无黑框启动器 `bin/win32-x64/agy-launcher.exe` 透传句柄，不改写目标程序）。 |
 | 3 | 单账号原生合规 | 仅使用本机当前登录账号，不建号池、不做轮换，单一进程同一时刻只执行一个活跃 turn。 |
-| 4 | 公开参数合规接管 | 使用官方 Agent 模板公开字段 `excludeDefaultComponents: true` 停用默认内置工具（`agents/dsh-agy-mcp-executor.md`），不依赖私有逆向参数。 |
+| 4 | 公开参数合规接管 | `dsh-owned` 走默认 Agent + PreToolUse hook 门禁沙箱（`src/agy/hook-gate.ts`）停用默认内置工具；`agents/dsh-agy-mcp-executor.md` 模板（`excludeDefaultComponents: true`）保留作回退用途，不依赖私有逆向参数。 |
 | 5 | 凭据本地沙箱驻留 | 仅在检查/续期与面板查额时从 Windows Credential Manager 读取 `gemini:antigravity`（`src/agy/keepalive.ts`），不外传、不写入提示词或日志。 |
 | 6 | 全链路遥测切断 | 主进程与双 transport 启动子进程时统一注入 4 个禁用环境变量，阻断断网状态下的 Clearcut 每 5 秒无退避重试风暴（`src/agy/process.ts`、`src/agy/experimental-transport.ts`、`src/agy/persistent-transport.ts`）。 |
 | 7 | 180s 阶梯看门狗 | 超时后先发 stdin EOF 与取消信号并给予 3s 优雅退出宽限，未退出则执行 Windows `taskkill /t /f` 进程树强杀，避免孤儿进程占住端口或文件锁（`src/agy/process.ts`）。 |
@@ -119,9 +119,9 @@ ode_modules\dsh-agy-cli，
 ode_modules\dsh-agy-cli F:\AgentData\dsh-agy-cli
 ```
 
-### 安装 Bundled Agent 预设（必做）
+### 安装 Bundled Agent 预设（可选）
 
-仅安装插件不会自动把内置 Agent 模板写入 AGY 目录；需执行一次模板安装，否则 AGY 会报未知 Agent：
+`dsh-owned` 默认走 AGY 默认 Agent + hook 门禁沙箱，不再需要 `mcp-executor` 模板；`imageInput: 'experimental'` 仍需 `image-view` 模板，`mcp-executor` 保留作显式 `agent`/回退用途。仅安装插件不会自动把内置 Agent 模板写入 AGY 目录，需要时执行一次模板安装，否则 AGY 会报未知 Agent：
 
 ```powershell
 npx dsh-agy-cli agents list
@@ -170,7 +170,7 @@ npm run quota
 | `modelDiscovery` | `'auto' \| 'off'` | `'auto'` | 是否通过 `agy models` 自动发现可用模型；`off` 仅用静态配置。 |
 | `modelDiscoveryTtlMs` | `number`（1000 ~ 3600000） | `300000`（5 分钟） | 模型发现结果内存缓存有效期（毫秒）。 |
 | `modelDiscoveryTimeoutMs` | `number`（100 ~ 30000） | `10000`（10 秒） | 单次 `agy models` 发现超时上限；刷新额度时以 `{ force: true }` 直接受此项约束。 |
-| `toolPolicy` | `'reject' \| 'agy-owned' \| 'dsh-owned'` | `'dsh-owned'` | 工具归属策略。`dsh-owned` 由 DSH 执行工具并切换 `dsh-agy-mcp-executor` 预设。 |
+| `toolPolicy` | `'reject' \| 'agy-owned' \| 'dsh-owned'` | `'dsh-owned'` | 工具归属策略。`dsh-owned` 由 DSH 执行工具：走 AGY 默认 Agent + PreToolUse hook 门禁沙箱（不再挂载 `dsh-agy-mcp-executor` 预设，模板保留作回退/实验用途）。 |
 | `mcpBridge` | `boolean` | `true` | 是否经由本地 MCP Server 向 AGY 暴露 DSH 工具（推荐开启）。 |
 | `mcpAdaptiveBaseOnly` | `boolean` | `true` | 是否开启首轮仅下发基础工具 + `dsh_discover_tools` 按需挂载。 |
 | `toolResultFoldThresholdBytes` | `number`（256 ~ 1048576） | `2048` | 历史工具输出超过此字节数时触发首尾折叠摘要。 |
@@ -199,13 +199,13 @@ npm run quota
 ### 2. `EMPTY_RESPONSE` 是什么意思？
 
 - **成因**：AGY 的无头 print 模式没有按单个工具预放行的命令行开关，当模型试图调用某个需要交互确认的 AGY 内部工具时，CLI 会打印 `Print mode: soft-denying tool confirmation ...`，随后模型空等退出，本轮既没有生成正文也没有通过有效工具推进，插件将其捕获并抛出 `EMPTY_RESPONSE`。
-- **现行兜底**：从 `0.17.0` 起，触发 `EMPTY_RESPONSE` 时插件会记录该会话（5 分钟 TTL）；宿主重试或同会话下一次请求时，插件会在提示词末尾附着一次性引导语，提醒模型直接文本回复或仅使用无需确认的工具，同时不破坏前缀缓存，避免连续空转。若高频出现，请确认 `toolPolicy` 为 `'dsh-owned'` 且已正确安装 `dsh-agy-mcp-executor` 预设（彻底剥离 AGY 内置工具）。
+- **现行兜底**：从 `0.17.0` 起，触发 `EMPTY_RESPONSE` 时插件会记录该会话（5 分钟 TTL）；宿主重试或同会话下一次请求时，插件会在提示词末尾附着一次性引导语，提醒模型直接文本回复或仅使用无需确认的工具，同时不破坏前缀缓存，避免连续空转。若高频出现，请确认 `toolPolicy` 为 `'dsh-owned'`（默认 AGY Agent + hook 门禁沙箱已剥离 AGY 内置工具；`dsh-agy-mcp-executor` 预设模板保留作回退用途）。
 
 ### 3. 为什么 `agy` 看不到 DSH 的技能目录？
 
 请按两条技能发现路径逐项核对：
 1. **全局技能目录（`~/.agents/skills`）**：插件启用时会自动调用 `ensureAgyGlobalSkills()` 向 `~/.gemini/config/skills.json` 幂等写入 `{"path": "~/.agents/skills"}`（不覆盖原有条目）。若该文件此前被手动改坏（不是合法 JSON 对象或缺少 `entries` 数组），插件不会强行覆盖，而是在 DSH 日志打印 `could not ensure AGY global skills config` 警告；修复或删去损坏文件后重启宿主即可自动重建。
-2. **项目级技能目录（`<workspace>/.agents/skills`）**：AGY 原生要求以当前工作区为 `cwd`，且**不能传 `--disable-slash-commands`**。请注意：当配置使用 `dsh-owned`（自动挂载 `mcp-executor` 预设）或显式指定了 `agentPreset` 时，插件会主动传递 `--disable-slash-commands` 以锁定预设权限边界，此时 AGY 侧的斜杠技能发现会被关闭（技能统一由 DSH 宿主端挂载提示词与工具接管）。仅在不使用预设的主回合才会透传并保留工作区原生发现。
+2. **项目级技能目录（`<workspace>/.agents/skills`）**：AGY 原生要求以当前工作区为 `cwd`，且**不能传 `--disable-slash-commands`**。请注意：当配置使用 `dsh-owned`（走默认 Agent + hook 门禁沙箱）或显式指定了 `agentPreset` 时，插件会主动传递 `--disable-slash-commands` 以锁定预设权限边界，此时 AGY 侧的斜杠技能发现会被关闭（技能统一由 DSH 宿主端挂载提示词与工具接管）。仅在不使用预设的主回合才会透传并保留工作区原生发现。
 
 ### 4. `history` 图占位符是什么？
 

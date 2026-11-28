@@ -169,7 +169,7 @@ export interface AgyLogRecord {
   requestId: string
   provider: string
   model: string
-  agent: string
+  agent: string | undefined
   toolPolicy: ToolPolicy
   toolSchemaCount: number
   toolCallCount: number
@@ -290,7 +290,7 @@ export interface AgyTelemetry {
   readonly requestId: string
   readonly provider: string
   readonly model: string
-  readonly agent: string
+  readonly agent: string | undefined
   readonly toolPolicy: ToolPolicy
   readonly toolSchemaCount: number
   toolCallCount: number
@@ -617,7 +617,7 @@ export function sanitizeAgyLogRecord(record: AgyLogRecord): AgyLogRecord {
     requestId: redactText(record.requestId, 256),
     provider: redactText(record.provider, 256),
     model: redactText(record.model, 256),
-    agent: redactText(record.agent, 256),
+    agent: record.agent === undefined ? undefined : redactText(record.agent, 256),
     toolPolicy: record.toolPolicy === 'agy-owned'
       ? 'agy-owned'
       : record.toolPolicy === 'dsh-owned' ? 'dsh-owned' : 'reject',

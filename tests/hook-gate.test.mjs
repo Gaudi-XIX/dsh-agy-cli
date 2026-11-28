@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AGY_HOOK_GATE_FAILED,
+  AgyHookGateError,
+  prepareHookGateSandboxSync,
+  preflightHookGate,
+  verifyHooksJsonParse,
+} from '../lib/agy/hook-gate.js'
+
+async function makeSandbox(dirName) {
+  const parent = await mkdtemp(join(tmpdir(), 'dsh-hook-gate-'))
+  const sandboxDir = join(parent, dirName)
+  return { parent, sandbox: prepareHookGateSandboxSync(sandboxDir) }
+}
+
+async function rmSandbox(parent) {
+  await rm(parent, { recursive: true, force: true })
+}
+
+test('hook gate sandbox writes the five assets with the quoted .cmd wrapper', async () => {
+  const { parent, sandbox } = await makeSandbox('plain-ws')
+  try {
+    const hooksJson = JSON.parse(await readFile(sandbox.hooksJsonPath, 'utf8'))
+    const handler = hooksJson.hooks.PreToolUse[0]
+    assert.equal(handler.matcher, '*')
+    assert.equal(handler.hooks[0].type, 'command')
+    assert.equal(handler.hooks[0].timeout, 20)
+    // Windows wrapper: quoted absolute .cmd path inside the command string.
+    assert.equal(handler.hooks[0].command, `"${sandbox.gateCmdPath}"`)
+    assert.match(handler.hooks[0].command, /^".*tool-gate\.cmd"$/)
+
+    const cmd = await readFile(sandbox.gateCmdPath, 'utf8')
+    assert.match(cmd, /^@ECHO OFF\r?\n/)
+    assert.match(cmd, /set "ELECTRON_RUN_AS_NODE=1"/)
+    assert.match(cmd, /"[^"]+" "%~dp0tool-gate\.mjs"/)
+
+    const gate = await readFile(sandbox.gateScriptPath, 'utf8')
+    assert.match(gate, /call_mcp_tool/)
+    assert.match(gate, /decision/)
+
+    const skills = JSON.parse(await readFile(sandbox.skillsJsonPath, 'utf8'))
+    assert.deepEqual(skills, { entries: [] })
+
+    const agentsMd = await readFile(sandbox.agentsMdPath, 'utf8')
+    assert.match(agentsMd, /call_mcp_tool/)
+    assert.ok(agentsMd.includes('DSH MCP server'))
+
+    // Idempotent: re-preparing leaves all assets untouched (same mtime size is
+    // not enough — compare against a marker written between the two calls).
+    await writeFile(sandbox.gateScriptPath, await readFile(sandbox.gateScriptPath, 'utf8'))
+    const before = (await stat(sandbox.gateCmdPath)).mtimeMs
+    await new Promise(resolve => setTimeout(resolve, 20))
+    prepareHookGateSandboxSync(sandbox.sandboxDir)
+    const after = (await stat(sandbox.gateCmdPath)).mtimeMs
+    assert.equal(before, after)
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
+test('gate probes: deny built-ins, allow the DSH MCP bridge, fail closed on malformed input', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('probe-ws')
+  try {
+    const outcome = await preflightHookGate(sandbox)
+    assert.equal(outcome.ok, true)
+
+    // Direct chain probes (not via preflightHookGate) for explicit coverage.
+    const result = spawnSync('cmd.exe', ['/c', `"${sandbox.gateCmdPath}"`], {
+      cwd: sandbox.sandboxDir,
+      input: JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'echo x' } },
+      }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      shell: false,
+    })
+    assert.equal(JSON.parse(result.stdout).decision, 'deny')
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
+test('fail-closed: corrupt hooks.json makes preflight and parse check throw AGY_HOOK_GATE_FAILED', async () => {
+  const { parent, sandbox } = await makeSandbox('failclosed-ws')
+  try {
+    await writeFile(sandbox.hooksJsonPath, '{ hooks: truncated', 'utf8')
+    assert.throws(() => verifyHooksJsonParse(sandbox), error => {
+      assert.ok(error instanceof AgyHookGateError)
+      assert.equal(error.code, AGY_HOOK_GATE_FAILED)
+      return true
+    })
+    await assert.rejects(() => preflightHookGate(sandbox), error => {
+      assert.ok(error instanceof AgyHookGateError)
+      assert.equal(error.code, AGY_HOOK_GATE_FAILED)
+      return true
+    })
+    // Restore: preflight passes again.
+    await writeFile(
+      sandbox.hooksJsonPath,
+      JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `"${sandbox.gateCmdPath}"`, timeout: 20 }] }] } }),
+      'utf8',
+    )
+    const outcome = await preflightHookGate(sandbox)
+    assert.equal(outcome.ok, true)
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
+test('quoted .cmd wrapper works with a space-containing sandbox path', async () => {
+  const { parent, sandbox } = await makeSandbox('space path ws')
+  try {
+    assert.ok(sandbox.sandboxDir.includes(' '), 'fixture must contain a space')
+    const outcome = await preflightHookGate(sandbox)
+    assert.equal(outcome.ok, true)
+    assert.equal(JSON.parse(outcome.probes.allow.stdout).decision, 'allow')
+    assert.equal(JSON.parse(outcome.probes.deny.stdout).decision, 'deny')
+    assert.notEqual(outcome.probes.malformed.status, 0)
+  } finally {
+    await rmSandbox(parent)
+  }
+})

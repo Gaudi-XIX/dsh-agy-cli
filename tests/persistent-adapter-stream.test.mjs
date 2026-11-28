@@ -420,7 +420,8 @@ test('a persisted conversation that cannot be continued falls back to full histo
   assert.equal(persistentInputs[0].conversation, 'conv-stale-1',
     'the worker is told which conversation to continue instead of being trusted to remember')
   assert.equal(persistentInputs[0].model, 'gemini-3.8-flash')
-  assert.equal(persistentInputs[0].agent, 'dsh-agy-mcp-executor')
+  assert.equal(persistentInputs[0].agent, undefined,
+    'dsh-owned runs the default AGY agent: no --agent is handed to the worker')
   assert.equal(runnerInputs.length, 1, 'the turn is resent one-shot')
   assert.equal(runnerInputs[0].conversation, undefined,
     'a dropped binding must not be reused: the resend starts a fresh conversation')

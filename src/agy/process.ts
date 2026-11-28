@@ -238,7 +238,7 @@ export interface ProcessResult {
 export interface AgyRequest extends Omit<ProcessRequest, 'executable' | 'args'> {
   executable?: string
   prompt: string
-  agent?: string
+  agent?: string | undefined
   model?: string
   conversation?: string
   reasoningEffort?: AgyReasoningEffort

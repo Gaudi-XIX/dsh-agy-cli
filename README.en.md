@@ -47,7 +47,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 | 1 | No web-to-API reverse engineering | Uses AGY 1.1.15 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
 | 2 | Zero binary tampering | Only spawns the official `agy.exe` (launched via `bin/win32-x64/agy-launcher.exe` on Windows to suppress console flashes without altering the target binary). |
 | 3 | Single-account compliance | Uses only the locally signed-in account; no pooling or rotation, one active turn per AGY process. |
-| 4 | Compliant takeover via public parameters | Disables built-in components using `excludeDefaultComponents: true` in `agents/dsh-agy-mcp-executor.md`. |
+| 4 | Compliant takeover via public parameters | `dsh-owned` disables built-in components via the default agent behind a PreToolUse hook gate sandbox (`src/agy/hook-gate.ts`); the `agents/dsh-agy-mcp-executor.md` template (`excludeDefaultComponents: true`) is kept as a fallback. |
 | 5 | Local credential isolation | Reads `gemini:antigravity` from Windows Credential Manager only for keep-alive and quota checks (`src/agy/keepalive.ts`); never injected into prompts or logs. |
 | 6 | Full telemetry cutoff | Injects all 4 telemetry-disable env vars across `runProcess`, `experimental-transport.ts`, and `persistent-transport.ts`, blocking Clearcut's 5s offline retry storm. |
 | 7 | 180s tiered watchdog | Sends stdin EOF + terminate signal on timeout, waits 3s (`WATCHDOG_GRACEFUL_MS`), then escalates to `taskkill /pid <pid> /t /f` (or POSIX process group `SIGKILL`) to prevent orphan locks (`src/agy/process.ts`). |
@@ -96,7 +96,9 @@ npm run build
 npx @deepseek-ai/dsh plugin --profile desktop add link:F:/AgentData/dsh-agy-cli
 ```
 
-### Install bundled Agent templates (required)
+### Install bundled Agent templates (optional)
+
+`dsh-owned` runs the default AGY agent behind the hook gate sandbox and no longer requires `mcp-executor`; `imageInput: 'experimental'` still needs the `image-view` template, and `mcp-executor` remains available for an explicit `agent`/fallback.
 
 ```powershell
 npx dsh-agy-cli agents install mcp-executor --apply
@@ -131,7 +133,7 @@ Defaults below reflect `src/provider/config.ts` and `cordis.patch.yml` (Bundle e
 | `modelDiscovery` | `'auto' \| 'off'` | `'auto'` | Discover models via `agy models`; `off` uses static config only. |
 | `modelDiscoveryTtlMs` | `number` (1000–3600000) | `300000` | In-memory discovery cache TTL in ms. |
 | `modelDiscoveryTimeoutMs` | `number` (100–30000) | `10000` | Timeout for `agy models` discovery (and forced refresh). |
-| `toolPolicy` | `'reject' \| 'agy-owned' \| 'dsh-owned'` | `'dsh-owned'` | `dsh-owned` delegates tools to DSH via `dsh-agy-mcp-executor`. |
+| `toolPolicy` | `'reject' \| 'agy-owned' \| 'dsh-owned'` | `'dsh-owned'` | `dsh-owned` delegates tools to DSH via the default AGY agent behind a PreToolUse hook gate sandbox (the `dsh-agy-mcp-executor` template is kept as a fallback/experimental option). |
 | `mcpBridge` | `boolean` | `true` | Expose DSH tools to AGY over local MCP. |
 | `mcpAdaptiveBaseOnly` | `boolean` | `true` | Project base tools + `dsh_discover_tools` initially. |
 | `toolResultFoldThresholdBytes` | `number` (256–1048576) | `2048` | Fold historical tool outputs larger than this threshold. |

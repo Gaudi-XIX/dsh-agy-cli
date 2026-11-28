@@ -39,6 +39,14 @@ import {
 } from '../agy/process.js'
 import { getAgentPreset, type AgentPresetId } from '../agent-presets.js'
 import {
+  AGY_HOOK_GATE_FAILED,
+  AgyHookGateError,
+  prepareHookGateSandboxSync,
+  preflightHookGate,
+  verifyHooksJsonParse,
+  type AgyHookGateSandbox,
+} from '../agy/hook-gate.js'
+import {
   AgyModelDiscovery,
   type AgyModelDiscoveryCommand,
   type AgyModelDiscoveryResult,
@@ -194,7 +202,7 @@ export interface PersistentTransportLike {
     readonly idleTimeoutMs?: number
     readonly maxOutputBytes?: number
     readonly onEvent?: (payload: unknown) => void
-    readonly agent?: string
+    readonly agent?: string | undefined
     readonly model?: string
     readonly reasoningEffort?: AgyReasoningEffort
     readonly conversation?: string
@@ -221,12 +229,12 @@ interface AttemptOutcome {
 
 interface EffectiveAgyRoute {
   model: string
-  agent: string
+  agent: string | undefined
   reasoningEffort: AgyReasoningEffort | undefined
 }
 
 interface AgyAgentRuntime {
-  agent: string
+  agent: string | undefined
   agentPreset: AgentPresetId | undefined
   agentCanViewFile: boolean
   workspaceRoot: string | undefined
@@ -658,21 +666,21 @@ function resolveAgyAgentRuntime(config: Config, toolPolicy: ToolPolicy): AgyAgen
   if (config.agentPreset !== undefined && configuredPreset === undefined) {
     throw new RangeError('agentPreset must be one of: tool-free, read-only, workspace-write')
   }
-  const preset = dshOwned
-    ? getAgentPreset('mcp-executor')
-    : configuredPreset
+  const preset = dshOwned ? undefined : configuredPreset
   const workspaceRoot = dshOwned ? undefined : canonicalWorkspaceRoot(config.workspaceRoot)
   if (preset?.writeAccess === true && workspaceRoot === undefined) {
     throw new RangeError('workspaceRoot is required when agentPreset is workspace-write')
   }
   return {
-    agent: preset?.agentName ?? config.agent ?? DEFAULT_AGENT,
+    // dsh-owned runs the default AGY agent (1x quota); isolation is rebuilt by
+    // the hook gate sandbox, not by an agent template.
+    agent: dshOwned ? undefined : (preset?.agentName ?? config.agent ?? DEFAULT_AGENT),
     agentPreset: preset?.id,
     agentCanViewFile: preset?.tools.includes('view_file') === true,
     workspaceRoot,
     addDirs: workspaceRoot === undefined ? undefined : [workspaceRoot],
     mode: preset?.mode,
-    disableSlashCommands: preset === undefined ? undefined : true,
+    disableSlashCommands: dshOwned || preset !== undefined ? true : undefined,
   }
 }
 
@@ -875,6 +883,9 @@ function asLlmError(error: unknown): LlmError {
       error.code === 'INPUT_TOO_LARGE' ? 'AGY_INPUT_TOO_LARGE' : `AGY_${error.code}`,
       { cause: error },
     )
+  }
+  if (error instanceof AgyHookGateError) {
+    return new LlmError(error.message, AGY_HOOK_GATE_FAILED, { cause: error })
   }
   return new LlmError('AGY provider request failed', 'AGY_REQUEST', {
     cause: error instanceof Error ? error : new Error(String(error)),
@@ -1230,8 +1241,12 @@ function isSideChannelRequest(
 export class AgyAdapter extends LlmAdapter {
   private readonly model: string
   private readonly models: readonly ModelConfig[]
-  private readonly agent: string
+  private readonly agent: string | undefined
   private readonly workspaceRoot: string | undefined
+  private readonly sandboxDir: string | undefined
+  private readonly hookGateSandbox: AgyHookGateSandbox | undefined
+  private hookGateReady: Promise<void> | undefined
+  private hookGateError: unknown
   private readonly addDirs: readonly string[] | undefined
   private readonly mode: AgyExecutionMode | undefined
   private readonly disableSlashCommands: boolean | undefined
@@ -1288,6 +1303,13 @@ export class AgyAdapter extends LlmAdapter {
     this.addDirs = agentRuntime.addDirs
     this.mode = agentRuntime.mode
     this.disableSlashCommands = agentRuntime.disableSlashCommands
+    // dsh-owned runs the default AGY agent, so isolation is rebuilt here: the
+    // PreToolUse hook gate sandbox is prepared up front and every agy spawn
+    // uses it as cwd so agy loads the gate's hooks.json/AGENTS.md/skills.json.
+    this.hookGateSandbox = this.toolPolicy === 'dsh-owned'
+      ? this.prepareHookGateSandbox()
+      : undefined
+    this.sandboxDir = this.hookGateSandbox?.sandboxDir
     this.dshContext = dependencies.dshContext
     this.resolveToolBridge = dependencies.resolveToolBridge
     this.mcpBridgeEnabled = config.mcpBridge !== false
@@ -1406,12 +1428,61 @@ export class AgyAdapter extends LlmAdapter {
         // workspaceRoot is cwd for persistent worker, not an arg
         ...(this.disableSlashCommands ? ['--disable-slash-commands'] : []),
       ],
-      ...(this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
+      // dsh-owned pins the worker cwd to the hook gate sandbox so the default
+      // agent loads the gate's hooks.json/AGENTS.md/skills.json.
+      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
+        ? { cwd: this.sandboxDir }
+        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
       idleTtlMs: this.persistentIdleTtlMs,
       readyTimeoutMs: this.persistentReadyTimeoutMs,
       maxFrameBytes: this.inputFrameLimitBytes,
       maxWorkers: config.maxConcurrent ?? 4,
     }))
+  }
+
+  private prepareHookGateSandbox(): AgyHookGateSandbox | undefined {
+    try {
+      return prepareHookGateSandboxSync()
+    } catch (error) {
+      // Defer the failure to the request path: construction stays non-throwing,
+      // and the first dsh-owned request surfaces the typed fail-closed error.
+      this.hookGateError = error
+      return undefined
+    }
+  }
+
+  /**
+   * Fail-closed gate for dsh-owned sessions: runs the full preflight once per
+   * adapter and re-verifies hooks.json before every cold spawn. Any failure
+   * throws AGY_HOOK_GATE_FAILED and agy is never spawned.
+   */
+  private async ensureHookGate(): Promise<void> {
+    if (this.hookGateReady !== undefined) await this.hookGateReady
+    if (this.hookGateSandbox === undefined) {
+      throw new AgyHookGateError(
+        'hook gate sandbox is unavailable',
+        this.hookGateError instanceof Error ? this.hookGateError.message : String(this.hookGateError),
+      )
+    }
+    const sandbox = this.hookGateSandbox
+    const ready = preflightHookGate(sandbox).then(result => {
+      // Re-check on-disk state after the probes so a sandbox mutated between
+      // asset write and first spawn still fails closed.
+      verifyHooksJsonParse(sandbox)
+      return result
+    })
+    this.hookGateReady = ready.then(() => undefined, error => {
+      this.hookGateReady = undefined
+      throw error
+    })
+    await this.hookGateReady
+  }
+
+  private hookGateFailure(error: unknown): LlmError {
+    const detail = error instanceof Error ? error.message : String(error)
+    return new LlmError(`AGY hook gate preflight failed: ${detail}`, AGY_HOOK_GATE_FAILED, {
+      cause: error instanceof Error ? error : new Error(detail),
+    })
   }
 
   private preparePrompt(
@@ -1936,6 +2007,16 @@ export class AgyAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk, void, void> {
     if (options.signal?.aborted) throw abortError()
+    if (this.toolPolicy === 'dsh-owned') {
+      // Fail closed before any agy spawn: preflight (once per adapter) plus a
+      // synchronous hooks.json re-check before every spawn attempt.
+      try {
+        await this.ensureHookGate()
+        if (this.hookGateSandbox !== undefined) verifyHooksJsonParse(this.hookGateSandbox)
+      } catch (error) {
+        throw error instanceof AgyHookGateError ? this.hookGateFailure(error) : error
+      }
+    }
     const toolSchemaCount = options.tools?.length ?? 0
     const sessionKey = options.sessionId === undefined ? undefined : String(options.sessionId)
     // Choose the tool transport once per request. The MCP bridge carries the
@@ -2408,7 +2489,11 @@ export class AgyAdapter extends LlmAdapter {
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
       ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
       ...(this.agyPath === undefined ? {} : { executable: this.agyPath }),
-      ...(this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
+      // dsh-owned pins cwd to the hook gate sandbox so the default agent loads
+      // the gate's hooks.json/AGENTS.md/skills.json.
+      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
+        ? { cwd: this.sandboxDir }
+        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
       ...(addDirs.length === 0 ? {} : { addDirs }),
       ...(requestMode === undefined ? {} : { mode: requestMode }),
       ...(requestDisableSlashCommands === undefined ? {} : { disableSlashCommands: requestDisableSlashCommands }),

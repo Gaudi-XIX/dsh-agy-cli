@@ -51,6 +51,21 @@ test('buildAgyArgs keeps the prompt out of argv and enables stdin stream-json', 
   )
 })
 
+test('buildAgyArgs omits --agent when the request runs the default AGY agent', () => {
+  const args = buildAgyArgs({
+    prompt: 'a prompt',
+    model: 'gemini-test',
+  })
+  assert.equal(args.includes('--agent'), false,
+    'dsh-owned passes no --agent so AGY runs the default agent (1x quota)')
+  assert.deepEqual(args, [
+    '-p', '',
+    '--model', 'gemini-test',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+  ])
+})
+
 test('buildAgyArgs maps reasoning effort as a separate argv pair', () => {
   assert.deepEqual(
     buildAgyArgs({

@@ -93,7 +93,7 @@ export interface ProviderDiagnosticResult {
   }
   configuration: {
     provider: string
-    agent: string
+    agent: string | undefined
     defaultModel: string
     modelDiscovery: 'auto' | 'off'
     toolPolicy: ToolPolicy
@@ -179,7 +179,9 @@ export async function diagnoseProvider(
   const models = modelCatalog.models.map(model => modelDiagnostic(model, config.imageInput))
   const agyOptions: AgyDiagnosticOptions = {
     ...(executable === undefined || executable.trim().length === 0 ? {} : { executable }),
-    expectedAgent: config.agent ?? DEFAULT_AGENT,
+    // Same rule as resolveAgyAgentRuntime: dsh-owned runs the default AGY
+    // agent, so there is no expected custom agent to look for.
+    expectedAgent: config.toolPolicy === 'dsh-owned' ? undefined : (config.agent ?? DEFAULT_AGENT),
     minimumVersion: config.minimumAgyVersion ?? '1.1.15',
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(options.runCommand === undefined ? {} : { runCommand: options.runCommand }),
@@ -242,7 +244,7 @@ export async function diagnoseProvider(
     },
     configuration: {
       provider: config.provider ?? 'agy',
-      agent: config.agent ?? DEFAULT_AGENT,
+      agent: config.toolPolicy === 'dsh-owned' ? undefined : (config.agent ?? DEFAULT_AGENT),
       defaultModel: config.model ?? models[0]?.id ?? 'unknown',
       modelDiscovery: config.modelDiscovery === 'off' ? 'off' : 'auto',
       toolPolicy: config.toolPolicy === 'agy-owned'

@@ -22,6 +22,10 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 0.7.0 bundle 默认使用 `dsh-owned`：AGY 只接收 bounded prompt contract 并返回经本地严格校验的 DSH tool call，文件、shell、网络和 MCP 仍由 DSH ToolRuntime、sandbox 与 approval 执行。Provider 不直接调用 `ctx.tools.execute()`，也不复制 DSH 权限开关。
 
+## dsh-owned 隔离机制（默认 Agent + hook 门禁）
+
+`dsh-owned` 不再传 `--agent dsh-agy-mcp-executor`（AGY ≥ 1.5.17 起自定义 Agent 按 4 倍配额计费）。隔离改由「PreToolUse hook 门禁沙箱」重建：adapter 在 `<DSH_HOME>/agy-cli/sandbox-v1/` 写入 `.agents/hooks.json`（PreToolUse `*` matcher → `tool-gate.cmd`/`tool-gate.mjs`）、桥接说明 `AGENTS.md` 与空的 `.agents/skills.json`，并把 AGY 进程 cwd 指到该沙箱。gate 脚本 deny-by-default：仅 `call_mcp_tool` 且 `args.ServerName === 'dsh'` 放行，其余 AGY 内置工具（shell、文件、浏览器、subagent 等）一律拒绝；gate 异常以非零退出 fail closed，应用层 preflight（hooks.json 可解析 + 合成探针）兜住 AGY 对坏 hooks.json fail-open 的缺口。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime。image-view 实验路径保留自有 `--agent dsh-agy-image-view` 模板，不在门禁范围内。
+
 ## 能力边界
 
 | 能力 | DSH 输入/事件 | AGY 行为 | V1 处理 | 执行所有者 |

@@ -76,7 +76,7 @@ export interface PersistentTransportRequest {
    * pool: a request whose route differs from the live worker's gets its own
    * process instead of silently answering with the wrong model.
    */
-  readonly agent?: string
+  readonly agent?: string | undefined
   readonly model?: string
   readonly reasoningEffort?: AgyReasoningEffort
   /**
