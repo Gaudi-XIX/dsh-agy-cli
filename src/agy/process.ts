@@ -2,6 +2,7 @@ import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'n
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
+import { buildAgyChildEnv } from './child-env.js'
 import { spawnStderrDetail } from './errors.js'
 import { redactText } from './redact.js'
 import { AgyStreamProtocolError, encodeAgyUserMessage } from './stream-protocol.js'
@@ -404,20 +405,10 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
   try {
     child = spawn(launch.executable, [...launch.args], {
       cwd: request.cwd,
-      // agy's background updater spawns a visible console window. Upstream only
-      // honours the literal lowercase 'true', so force it last on every agy spawn.
-      // Telemetry-kill flags are forced last for the same reason: AGY's Clearcut
-      // client hammers the network every 5s with no backoff when offline, and no
-      // caller env may re-enable it.
-      env: {
-        ...process.env,
-        ...request.env,
-        AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-        DO_NOT_TRACK: '1',
-        ANTIGRAVITY_DISABLE_TELEMETRY: 'true',
-        GOOGLE_CLOUD_DISABLE_TELEMETRY: 'true',
-        DISABLE_TELEMETRY: 'true',
-      },
+      // The agy child env is assembled by the single source in child-env.ts:
+      // the updater lock and the telemetry kill switches are applied last, so
+      // no caller env can re-enable agy's background updater.
+      env: buildAgyChildEnv(process.env, request.env),
       shell: false,
       detached: process.platform !== 'win32',
       windowsHide: true,

@@ -6,8 +6,10 @@ import { runProcess } from '../lib/agy/process.js'
 import { spawnStderrDetail } from '../lib/agy/errors.js'
 
 // 遥测禁用注入：AGY 的 Clearcut 遥测在断网时每 5s 无退避重试、Send-Q 积压。
-// 4 个禁用变量在 runProcess 的 env 组装点强制放在最后，任何调用方 env 都不能
-// 重新打开。这里钉住源码注入值，并用真实子进程验证它们确实进了 child env。
+// 4 个禁用变量的字面值只在 src/agy/child-env.ts 声明一次，runProcess 经
+// buildAgyChildEnv 组装 child env 时把它们放在最后，任何调用方 env 都不能
+// 重新打开。这里钉住单源声明值与 process.ts 的接入方式，并用真实子进程
+// 验证它们确实进了 child env。
 
 const TELEMETRY_ENV = {
   DO_NOT_TRACK: '1',
@@ -16,15 +18,19 @@ const TELEMETRY_ENV = {
   DISABLE_TELEMETRY: 'true',
 }
 
-test('process.ts 注入 4 个遥测禁用 env 变量', async () => {
-  const srcPath = fileURLToPath(new URL('../src/agy/process.ts', import.meta.url))
-  const source = await readFile(srcPath, 'utf8')
+test('单源模块声明 4 个遥测禁用 env 变量，process.ts 经单源接入', async () => {
+  const singleSource = await readFile(fileURLToPath(new URL('../src/agy/child-env.ts', import.meta.url)), 'utf8')
   for (const [key, value] of Object.entries(TELEMETRY_ENV)) {
     assert.ok(
-      source.includes(`${key}: '${value}'`),
-      `process.ts 缺少 ${key}: '${value}' 注入`,
+      singleSource.includes(`${key}: '${value}'`),
+      `child-env.ts 缺少 ${key}: '${value}' 声明`,
     )
   }
+  const processSource = await readFile(fileURLToPath(new URL('../src/agy/process.ts', import.meta.url)), 'utf8')
+  assert.ok(
+    processSource.includes('env: buildAgyChildEnv(process.env, request.env),'),
+    'process.ts 的 spawn env 必须经 buildAgyChildEnv 组装',
+  )
 })
 
 test('runProcess 把 4 个遥测禁用变量传给子进程', async () => {

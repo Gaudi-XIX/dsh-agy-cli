@@ -5,7 +5,8 @@ import test from 'node:test'
 import { ExperimentalAgyTransport as Experimental } from '../lib/agy/experimental-transport.js'
 import { ExperimentalAgyTransport as Persistent } from '../lib/agy/persistent-transport.js'
 
-// 与 src/agy/process.ts:392-395 已合入写法逐字对齐（DO_NOT_TRACK='1'，其余 'true'）。
+// 4 个遥测禁用变量的字面值只在 src/agy/child-env.ts 声明一次；两处 transport
+// spawn 把调用方 env 作为 extra 交给单源组装，由单源把禁用值放在最后。
 const TELEMETRY_ENV = {
   DO_NOT_TRACK: '1',
   ANTIGRAVITY_DISABLE_TELEMETRY: 'true',
@@ -15,16 +16,26 @@ const TELEMETRY_ENV = {
 
 const SPAWN_SOURCES = ['experimental-transport.ts', 'persistent-transport.ts']
 
-test('两处 transport spawn env 源码注入 4 个遥测禁用变量且在调用方 env 之后', async () => {
+test('两处 transport spawn 经单源组装 env，且调用方 env 在单源禁用值之前', async () => {
+  const singleSource = await readFile(fileURLToPath(new URL('../src/agy/child-env.ts', import.meta.url)), 'utf8')
+  for (const [key, value] of Object.entries(TELEMETRY_ENV)) {
+    assert.ok(singleSource.includes(`${key}: '${value}'`), `child-env.ts 缺少 ${key}: '${value}' 声明`)
+  }
+  const baseIndex = singleSource.indexOf('...base')
+  const extraIndex = singleSource.indexOf('...extra')
+  const mergeIndex = singleSource.indexOf('...AGY_CHILD_ENV')
+  assert.ok(baseIndex >= 0 && extraIndex >= 0 && mergeIndex >= 0, 'child-env.ts 必须以 ...base、...extra、...AGY_CHILD_ENV 顺序合并')
+  assert.ok(baseIndex < extraIndex && extraIndex < mergeIndex, 'child-env.ts 的禁用值必须最后展开，否则调用方 env 能覆盖')
   for (const name of SPAWN_SOURCES) {
     const source = await readFile(fileURLToPath(new URL(`../src/agy/${name}`, import.meta.url)), 'utf8')
     const callerEnvIndex = source.indexOf('...this.options.env')
     assert.ok(callerEnvIndex >= 0, `${name} 缺少 ...this.options.env 展开`)
-    for (const [key, value] of Object.entries(TELEMETRY_ENV)) {
-      const injected = `${key}: '${value}'`
-      assert.ok(source.includes(injected), `${name} 缺少 ${injected} 注入`)
-      assert.ok(source.indexOf(injected) > callerEnvIndex, `${name} 的 ${key} 必须在调用方 env 之后（force-last）`)
-    }
+    const singleSourceIndex = source.indexOf('buildAgyChildEnv(process.env,')
+    assert.ok(singleSourceIndex >= 0, `${name} 的 spawn env 必须经 buildAgyChildEnv 组装`)
+    assert.ok(
+      source.indexOf('...AGY_CHILD_ENV') < 0,
+      `${name} 不得自行拼禁用值，字面键只许出现在 child-env.ts`,
+    )
   }
 })
 

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { encodeAgyUserMessage } from './stream-protocol.js'
 import { AgyStreamParser } from './parser.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
+import { buildAgyChildEnv } from './child-env.js'
 import { isAgyReasoningEffort, type AgyReasoningEffort } from './process.js'
 
 export type PersistentTransportErrorCode =
@@ -560,19 +561,10 @@ class PersistentAgyWorker {
         : { executable: this.options.executable, args }
       const child = spawn(launch.executable, [...launch.args], {
         cwd: this.options.cwd,
-        env: {
-          ...process.env,
+        env: buildAgyChildEnv(process.env, {
           ...this.options.env,
           DSH_AGY_EXPERIMENTAL_SESSION: this.sessionId,
-          // Force-last: agy's updater only honours the literal lowercase 'true'.
-          AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-          // Telemetry kill switches, forced last like the auto-update flag:
-          // AGY's Clearcut client retries every 5s with no backoff when offline.
-          DO_NOT_TRACK: '1',
-          ANTIGRAVITY_DISABLE_TELEMETRY: 'true',
-          GOOGLE_CLOUD_DISABLE_TELEMETRY: 'true',
-          DISABLE_TELEMETRY: 'true',
-        },
+        }),
         shell: false,
         detached: process.platform !== 'win32',
         windowsHide: true,

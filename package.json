@@ -61,6 +61,7 @@
     "smoke:dsh:tool-bridge": "npm run build && node scripts/dsh-tool-bridge-smoke.mjs",
     "smoke:dsh:permission-matrix": "node scripts/dsh-permission-matrix-smoke.mjs",
     "agy:protocol": "npm run build && node scripts/agy-protocol-experiment.mjs",
+    "agy:pin": "npm run build && node scripts/agy-pin.mjs",
     "tool:protocol": "npm run build && node scripts/tool-protocol-experiment.mjs",
     "agy:tool-contract": "npm run build && node scripts/tool-prompt-contract-experiment.mjs",
     "benchmark": "npm run build && node scripts/benchmark.mjs",
