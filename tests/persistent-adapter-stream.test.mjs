@@ -476,3 +476,81 @@ test('a persistent worker auth failure is not made retryable by classification',
 
   assert.equal(failure.code, 'AUTH', 'loud failures stay loud instead of being retried five times')
 })
+
+test('a harness block that only arrives in the final response is still dropped', async () => {
+  const { transport } = pendingTransport([
+    JSON.stringify({
+      event: 'result',
+      result: {
+        conversation_id: 'conv-persistent-1',
+        status: 'SUCCESS',
+        response: 'lead <system_message>hidden narration</system_message>answer',
+      },
+    }),
+  ])
+  const adapter = adapterFor(transport)
+  const chunks = await collect(adapter.stream(baseRequest()))
+  const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+  assert.equal(text, 'lead answer')
+  assert.ok(!text.includes('system_message'), 'the leaked block must not reach the transcript')
+  assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end')?.block, { type: 'text', text: 'lead answer' })
+})
+
+test('a cancelled turn drops the transport cancellation string but still stands down the running tool', async () => {
+  const abortController = new AbortController()
+  const cancelledText = STEP({
+    conversation_id: 'conv-persistent-1',
+    step_index: 6,
+    state: 'DONE',
+    step_type: 'agent_response',
+    text_delta: 'context canceled',
+    usage: { input_tokens: 100, output_tokens: 5 },
+  })
+  let turn = 0
+  let rejectTurn
+  const transport = {
+    request: input => {
+      turn += 1
+      if (turn > 1) {
+        // The same session must stay usable after an aborted turn.
+        input.onEvent?.(RESULT_EVENT)
+        return Promise.resolve({
+          requestId: 'req-persistent-1',
+          sessionId: input.sessionId,
+          events: [RESULT_EVENT],
+          durationMs: 5,
+          firstEventMs: 1,
+        })
+      }
+      // Deliver the narration, the tool step, then the cancellation wording and
+      // abort the caller signal the way a real worker shutdown does.
+      queueMicrotask(() => {
+        input.onEvent?.(JSON.parse(NARRATION_A))
+        input.onEvent?.(JSON.parse(cancelledText))
+        input.onEvent?.(JSON.parse(MCP_DONE))
+        abortController.abort()
+        setTimeout(() => rejectTurn?.(new Error('context canceled')), 5)
+      })
+      return new Promise((_resolve, reject) => { rejectTurn = reject })
+    },
+  }
+  const adapter = adapterFor(transport)
+  // A turn that already streamed text is delivered as a partial answer rather
+  // than thrown away: the cancellation wording never reaches the text channel,
+  // and the reasoning channel still stands the tool down.
+  const chunks = await collect(adapter.stream({ ...baseRequest(), signal: abortController.signal }))
+  const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+  assert.equal(text, 'first slice.', 'the cancellation string must not be rendered as an answer')
+  assert.ok(!/context canceled/i.test(text), 'no cancellation wording may reach the text channel')
+  const reasoning = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
+  assert.match(reasoning, /读取: `README\.md`/, 'the bridged tool still stands down through the reasoning channel')
+  assert.ok(chunks.some(chunk => chunk.type === 'block-end' && chunk.index === 1),
+    'the reasoning block is closed, so the host can finish the turn instead of spinning')
+
+  // The same sessionKey recovers: the next turn streams normally.
+  const second = await collect(adapter.stream(baseRequest()))
+  assert.equal(
+    second.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join(''),
+    'first slice. second slice.',
+  )
+})

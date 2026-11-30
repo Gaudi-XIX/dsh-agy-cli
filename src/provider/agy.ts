@@ -89,6 +89,7 @@ import {
   type AgyJsonEvent,
 } from '../agy/parser.js'
 import { resolveAgyExecutable } from '../agy/process.js'
+import { createOutputSanitizer } from './transform/sanitizer.js'
 import {
   AGY_RETRYABLE_CODES,
   configuredModels,
@@ -1759,6 +1760,13 @@ export class AgyAdapter extends LlmAdapter {
       throw error
     })
     let blockStarted = false
+    // Narration reaches the host only after the sanitizer: the harness'
+    // orchestration tags and the transport's cancellation string are AGY's
+    // bookkeeping, never part of the answer.
+    const sanitizer = createOutputSanitizer()
+    let rawModelText = ''
+    const markSanitizerAborted = (): void => sanitizer.markAborted()
+    options.signal?.addEventListener('abort', markSanitizerAborted, { once: true })
     let finalResponse: string | undefined
     let finalStatus: string | undefined
     let finalErrorDetail: string | undefined
@@ -1837,19 +1845,23 @@ export class AgyAdapter extends LlmAdapter {
             continue
           }
         }
-        const delta = toolProtocol === undefined ? textDeltaOf(event) : undefined
-        if (delta !== undefined && delta.length > 0) {
+        const raw = toolProtocol === undefined ? textDeltaOf(event) : undefined
+        if (raw !== undefined && raw.length > 0) {
           telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
           if (!blockStarted) {
             blockStarted = true
             yield { type: 'block-start', index: 0, blockType: 'text' }
           }
-          modelText += delta
-          yield { type: 'text-delta', index: 0, text: delta }
+          rawModelText += raw
+          for (const clean of sanitizer.push(raw)) {
+            modelText += clean
+            yield { type: 'text-delta', index: 0, text: clean }
+          }
         }
       }
       await persistentRequest
     } catch (error) {
+      if (asLlmError(error).code === 'ABORTED') sanitizer.markAborted()
       if (modelText.trim().length > 0) {
         telemetry.partialAnswerDelivered = true
         lastResultError = error instanceof Error ? error.message : String(error)
@@ -1858,6 +1870,7 @@ export class AgyAdapter extends LlmAdapter {
         throw error
       }
     } finally {
+      options.signal?.removeEventListener('abort', markSanitizerAborted)
       queue.end()
       persistentRequest?.catch(() => undefined)
     }
@@ -1942,17 +1955,30 @@ export class AgyAdapter extends LlmAdapter {
     if (streamedPartialAnswer) telemetry.partialAnswerDelivered = true
     const appendFinalResponse = !streamedPartialAnswer && finalResponse !== undefined && finalResponse.trim().length > 0
     if (appendFinalResponse && finalResponse !== undefined) {
-      const suffix = modelText.length === 0
+      const suffix = rawModelText.length === 0
         ? finalResponse
-        : finalResponse.startsWith(modelText) ? finalResponse.slice(modelText.length) : ''
+        : finalResponse.startsWith(rawModelText) ? finalResponse.slice(rawModelText.length) : ''
       if (suffix.length > 0) {
         if (!blockStarted) {
           blockStarted = true
           yield { type: 'block-start', index: 0, blockType: 'text' }
         }
-        modelText += suffix
-        yield { type: 'text-delta', index: 0, text: suffix }
+        for (const clean of sanitizer.push(suffix)) {
+          modelText += clean
+          yield { type: 'text-delta', index: 0, text: clean }
+        }
       }
+    }
+    // Whatever the sanitizer still holds (an unterminated harness block, a
+    // phrase cut off by the end of the turn) goes out before the block closes.
+    for (const clean of sanitizer.flush()) {
+      if (clean.length === 0) continue
+      if (!blockStarted) {
+        blockStarted = true
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+      }
+      modelText += clean
+      yield { type: 'text-delta', index: 0, text: clean }
     }
     if (blockStarted) {
       yield { type: 'block-end', index: 0, block: { type: 'text', text: modelText } }
@@ -2466,8 +2492,16 @@ export class AgyAdapter extends LlmAdapter {
     const requestDisableSlashCommands = imageRuntime?.disableSlashCommands ?? this.disableSlashCommands
     const queue = new AsyncQueue<AgyJsonEvent>()
     const parser = new AgyStreamParser({ maxLineLength: this.maxEventLineLength })
+    // Narration reaches the host only after the sanitizer: the harness'
+    // orchestration tags and the transport's cancellation string are AGY's
+    // bookkeeping, never part of the answer.
+    const sanitizer = createOutputSanitizer()
+    let rawModelText = ''
     const controller = new AbortController()
-    const forwardAbort = (): void => controller.abort()
+    const forwardAbort = (): void => {
+      sanitizer.markAborted()
+      controller.abort()
+    }
     options.signal?.addEventListener('abort', forwardAbort, { once: true })
 
     let result: ProcessResult | undefined
@@ -2642,15 +2676,18 @@ export class AgyAdapter extends LlmAdapter {
           }
         }
 
-        const delta = toolProtocol === undefined ? textDeltaOf(event) : undefined
-        if (delta !== undefined && delta.length > 0) {
+        const raw = toolProtocol === undefined ? textDeltaOf(event) : undefined
+        if (raw !== undefined && raw.length > 0) {
           telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
           if (!blockStarted) {
             blockStarted = true
             yield { type: 'block-start', index: 0, blockType: 'text' }
           }
-          modelText += delta
-          yield { type: 'text-delta', index: 0, text: delta }
+          rawModelText += raw
+          for (const clean of sanitizer.push(raw)) {
+            modelText += clean
+            yield { type: 'text-delta', index: 0, text: clean }
+          }
         }
 
         if (event.event === 'result') {
@@ -2681,7 +2718,9 @@ export class AgyAdapter extends LlmAdapter {
       }
       await processPromise
     } catch (error) {
-      throw asLlmError(error)
+      const mapped = asLlmError(error)
+      if (mapped.code === 'ABORTED') sanitizer.markAborted()
+      throw mapped
     } finally {
       if (!settled) controller.abort()
       await processPromise
@@ -2809,17 +2848,31 @@ export class AgyAdapter extends LlmAdapter {
     // real partial answer, so leave it as it stands.
     const appendFinalResponse = !streamedPartialAnswer && finalResponse !== undefined && finalResponse.trim().length > 0
     if (appendFinalResponse && finalResponse !== undefined) {
-      const suffix = modelText.length === 0
+      const suffix = rawModelText.length === 0
         ? finalResponse
-        : finalResponse.startsWith(modelText) ? finalResponse.slice(modelText.length) : ''
+        : finalResponse.startsWith(rawModelText) ? finalResponse.slice(rawModelText.length) : ''
       if (suffix.length > 0) {
         if (!blockStarted) {
           blockStarted = true
           yield { type: 'block-start', index: 0, blockType: 'text' }
         }
-        modelText += suffix
-        yield { type: 'text-delta', index: 0, text: suffix }
+        for (const clean of sanitizer.push(suffix)) {
+          modelText += clean
+          yield { type: 'text-delta', index: 0, text: clean }
+        }
       }
+    }
+
+    // Whatever the sanitizer still holds (an unterminated harness block, a
+    // phrase cut off by the end of the turn) goes out before the block closes.
+    for (const clean of sanitizer.flush()) {
+      if (clean.length === 0) continue
+      if (!blockStarted) {
+        blockStarted = true
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+      }
+      modelText += clean
+      yield { type: 'text-delta', index: 0, text: clean }
     }
 
     if (blockStarted) {

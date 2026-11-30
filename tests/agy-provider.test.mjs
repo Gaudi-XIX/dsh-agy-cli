@@ -2947,3 +2947,23 @@ test('AgyAdapter persistent request omits --mode extraArgs for agentPreset read-
   assert.equal(oneShotCaptured[0].mode, 'plan')
   assert.equal(oneShotCaptured[0].disableSlashCommands, true)
 })
+
+test('AgyAdapter drops harness tags that arrive only in the final response', async () => {
+  const captured = []
+  const adapter = new AgyAdapter({ model: 'gemini-test' }, {
+    runAgyProcess: fakeRunner([
+      { event: 'result', result: { status: 'SUCCESS', response: 'lead <system_message>hidden</system_message>answer' } },
+    ], captured),
+  })
+
+  const chunks = []
+  for await (const chunk of adapter.stream(request)) chunks.push(chunk)
+
+  // No narration landed, so the whole final response is appended through the
+  // sanitizer: the harness block is dropped and the real answer survives, split
+  // into two deltas either side of the removed block.
+  const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
+  assert.equal(text, 'lead answer')
+  assert.ok(!text.includes('system_message'))
+  assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end')?.block, { type: 'text', text: 'lead answer' })
+})
