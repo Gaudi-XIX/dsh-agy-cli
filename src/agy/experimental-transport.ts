@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { IdleControlBinding } from './idle-gate.js'
 import { buildAgyChildEnv } from './child-env.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
 import { randomUUID } from 'node:crypto'
@@ -57,6 +58,17 @@ export interface PersistentTransportRequest {
   readonly payload: unknown
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  /**
+   * Inactivity budget re-armed on every received frame. Omitted falls back to
+   * the transport's `defaultRequestTimeoutMs`; 0 disables the clock.
+   */
+  readonly idleTimeoutMs?: number
+  /**
+   * Hands this request's inactivity clock to its owner so a host tool
+   * execution in the same session can pause it. Returns the release function
+   * the transport invokes when the request settles.
+   */
+  readonly idleControl?: IdleControlBinding
   readonly maxOutputBytes?: number
   readonly onEvent?: (payload: unknown) => void
 }
@@ -122,6 +134,14 @@ interface ActiveRequest {
   outputBytes: number
   firstEventAt: number | undefined
   timer: ReturnType<typeof setTimeout> | undefined
+  idleTimer: ReturnType<typeof setTimeout> | undefined
+  /** Inactivity budget of the request currently owning this slot. */
+  idleTimeoutMs: number | undefined
+  /** A host tool execution is running: frames keep landing but must not re-arm. */
+  idlePaused: boolean
+  /** Last frame arrival; kept current even while paused so resume can re-arm. */
+  lastOutputAtMs: number
+  releaseIdleControl: (() => void) | undefined
   abortListener: (() => void) | undefined
 }
 
@@ -164,7 +184,7 @@ function normalizeOptions(options: ExperimentalAgyTransportOptions): NormalizedO
     defaultRequestTimeoutMs: validateInteger(
       'defaultRequestTimeoutMs',
       options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      1,
+      0,
       3_600_000,
     ),
   }
@@ -344,6 +364,11 @@ class PersistentAgyWorker {
     const timeoutMs = input.timeoutMs !== undefined
       ? validateInteger('timeoutMs', input.timeoutMs, 1, 3_600_000)
       : undefined
+    const requestedIdleMs = input.idleTimeoutMs !== undefined
+      ? validateInteger('idleTimeoutMs', input.idleTimeoutMs, 0, 3_600_000)
+      : this.options.defaultRequestTimeoutMs
+    // 0 disables the inactivity clock; the transport default is a budget, not a floor.
+    const idleTimeoutMs = requestedIdleMs > 0 ? requestedIdleMs : undefined
     const maxOutputBytes = Math.min(
       input.maxOutputBytes ?? this.options.maxOutputBytes,
       this.options.maxOutputBytes,
@@ -366,6 +391,11 @@ class PersistentAgyWorker {
         outputBytes: 0,
         firstEventAt: undefined,
         timer: undefined,
+        idleTimer: undefined,
+        idleTimeoutMs,
+        idlePaused: false,
+        lastOutputAtMs: Date.now(),
+        releaseIdleControl: undefined,
         abortListener: undefined,
       }
       this.active = active
@@ -377,6 +407,25 @@ class PersistentAgyWorker {
         active.timer = setTimeout(() => this.failActiveAndReset(
           new PersistentTransportError('Persistent AGY request exceeded its timeout', 'TIMEOUT'),
         ), timeoutMs)
+      }
+      this.touchActive(active)
+      // The owner registers this sink with the tool activity gate: a host tool
+      // execution in this session parks the clock, and the release runs when the
+      // request settles so no timer outlives its request.
+      if (idleTimeoutMs !== undefined && input.idleControl !== undefined) {
+        active.releaseIdleControl = input.idleControl({
+          pause: () => {
+            if (this.active !== active || active.idlePaused) return
+            active.idlePaused = true
+            if (active.idleTimer !== undefined) clearTimeout(active.idleTimer)
+            active.idleTimer = undefined
+          },
+          resume: () => {
+            if (this.active !== active || !active.idlePaused) return
+            active.idlePaused = false
+            this.touchActive(active)
+          },
+        })
       }
       void this.sendRequest(active, input.payload)
     })
@@ -599,6 +648,8 @@ class PersistentAgyWorker {
       ))
       return
     }
+    // A frame arrived: the worker is alive, so the inactivity clock restarts.
+    this.touchActive(active)
     if (frame.requestId !== active.requestId || frame.sessionId !== this.sessionId) {
       this.failActiveAndReset(new PersistentTransportError(
         'Persistent AGY worker response correlation failed',
@@ -699,8 +750,26 @@ class PersistentAgyWorker {
 
   private clearActive(active: ActiveRequest): void {
     if (active.timer !== undefined) clearTimeout(active.timer)
+    if (active.idleTimer !== undefined) clearTimeout(active.idleTimer)
+    active.releaseIdleControl?.()
+    active.releaseIdleControl = undefined
     if (active.abortListener !== undefined) active.signal?.removeEventListener('abort', active.abortListener)
     active.abortListener = undefined
+  }
+
+  /** Re-arm the inactivity clock; every frame proves the worker is alive. */
+  private touchActive(active: ActiveRequest): void {
+    active.lastOutputAtMs = Date.now()
+    if (active.idlePaused) return
+    const idleTimeoutMs = active.idleTimeoutMs
+    if (idleTimeoutMs === undefined) return
+    if (active.idleTimer !== undefined) clearTimeout(active.idleTimer)
+    active.idleTimer = setTimeout(() => this.failActiveAndReset(
+      new PersistentTransportError(
+        `Persistent AGY request produced no output for ${idleTimeoutMs} ms`,
+        'TIMEOUT',
+      ),
+    ), idleTimeoutMs)
   }
 
   private failActiveAndReset(error: unknown): void {

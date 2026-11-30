@@ -224,8 +224,11 @@ test('persistent dispatch streams text deltas before the turn resolves', async (
   assert.equal(typeof input.text, 'string')
   assert.ok(input.text.length > 0, 'the serialized prompt is handed to the worker')
   assert.ok(input.timeoutMs === undefined || typeof input.timeoutMs === 'number')
-  assert.equal(typeof input.idleTimeoutMs, 'number')
-  if (input.timeoutMs !== undefined) {
+  assert.ok(input.idleTimeoutMs === undefined || typeof input.idleTimeoutMs === 'number')
+  // Only a run that carries a wall clock has to keep the inactivity budget
+  // below it; with no ceiling (the default) the budget stands alone and may be
+  // larger. Undefined on either side means that clock is off.
+  if (input.timeoutMs !== undefined && input.idleTimeoutMs !== undefined) {
     assert.ok(input.idleTimeoutMs <= input.timeoutMs, 'idle budget must be reachable under the wall clock if present')
   }
   assert.equal(

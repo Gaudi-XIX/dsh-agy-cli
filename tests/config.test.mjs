@@ -178,10 +178,10 @@ test('Config accepts explicit Agent capability presets and workspace roots', () 
     agentPreset: 'workspace-write',
     workspaceRoot: 'C:\\workspace',
     agyPath: '',
-    timeoutMs: 900_000,
+    // No wall-clock key at all: the ceiling is opt-in, so an unset value is
+    // absent rather than filled in with a default.
     // Inactivity budget re-armed per output line; only real silence trips it.
-    // Must stay below timeoutMs: a wall clock that fires first makes it unreachable.
-    idleTimeoutMs: 300_000,
+    idleTimeoutMs: 1_800_000,
     // Keep the request pipe open until AGY's closing `result` line; an immediate
     // EOF is read as "no next turn" and cancels the turn it is still generating.
     stdinMode: 'hold',

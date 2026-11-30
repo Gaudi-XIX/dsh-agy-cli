@@ -119,6 +119,14 @@ export interface DshMcpBridgeOptions {
    */
   readonly agySettingsRoot?: string | undefined
   readonly logger?: (message: string) => void
+  /**
+   * `onToolActivity`: activity signal around host tool execution: 'start' right before the host
+   * runs the call, 'end' once it settles (failure included), so a caller can
+   * park its inactivity clock while a tool is in flight. Only the real
+   * `tools.execute` path reports: the discover and batch branches are local
+   * and take milliseconds, so they are not worth a pause window.
+   */
+  readonly onToolActivity?: (phase: 'start' | 'end', sessionHandle: string) => void
 }
 
 export interface DshMcpBridge {
@@ -631,11 +639,17 @@ async function executeDshTool(
   // is a batch of exactly one. `arguments` travels as JSON text because that is
   // what the host parses, and invalid JSON must reach the tool's own diagnostics
   // instead of being swallowed here.
-  const batch = await options.tools.execute({
-    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
-    ...(agent === undefined ? {} : { agent }),
-    signal: controller.signal,
-  })
+  options.onToolActivity?.('start', sessionHandle)
+  let batch: DshToolBatchResultLike
+  try {
+    batch = await options.tools.execute({
+      calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+      ...(agent === undefined ? {} : { agent }),
+      signal: controller.signal,
+    })
+  } finally {
+    options.onToolActivity?.('end', sessionHandle)
+  }
   const settled = settledResultOf(batch, callId)
   if (settled === undefined) {
     return { content: [{ type: 'text', text: `tool "${name}" produced no result` }], isError: true }
