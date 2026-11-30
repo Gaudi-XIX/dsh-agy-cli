@@ -49,7 +49,12 @@ export interface McpEndpointOptions {
   readonly serverVersion: string
   readonly instructions: string
   readonly listTools: (sessionId: string) => Promise<readonly McpToolDescriptor[]>
-  readonly callTool: (sessionId: string, name: string, args: Record<string, unknown>) => Promise<McpCallResult>
+  readonly callTool: (
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>,
+    sessionKeys?: readonly string[],
+  ) => Promise<McpCallResult>
   readonly logger?: (message: string) => void
   readonly identity?: McpEndpointIdentity
 }
@@ -124,7 +129,7 @@ export function mountMcpEndpoint(
     serverVersion: options.serverVersion,
     instructions: options.instructions,
     listTools: sessionHandle => options.listTools(sessionHandle),
-    callTool: (sessionHandle, name, args) => options.callTool(sessionHandle, name, args),
+    callTool: (sessionHandle, name, args, sessionKeys) => options.callTool(sessionHandle, name, args, sessionKeys),
   })
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

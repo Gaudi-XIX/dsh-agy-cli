@@ -5,9 +5,11 @@
  * AGY produces no output at all while it waits for a tool result, so a tool
  * window is indistinguishable from a hang to an inactivity watchdog. The MCP
  * bridge emits `start` before the host runs a tool and `end` once it settles,
- * keyed by the MCP session handle (the AGY request's `_meta.sessionId`). The
- * gate maps that key onto the sinks of the requests registered for it, so the
- * request waiting on the tool is the one whose clock stops.
+ * once per session key: the AGY request's own `_meta.sessionId` and the
+ * transport handle the adapter pointed at the DSH session. The gate maps each
+ * key onto the sinks of the requests registered for it, so the pause does not
+ * depend on those two keys being the same value and the request waiting on the
+ * tool is the one whose clock stops.
  */
 export type ToolActivityPhase = 'start' | 'end'
 

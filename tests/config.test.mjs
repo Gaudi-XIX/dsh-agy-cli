@@ -219,6 +219,18 @@ test('Config accepts explicit Agent capability presets and workspace roots', () 
   })
 })
 
+test('Config parses zero-valued timeout budgets instead of rejecting them', () => {
+  const disabled = Config({ provider: 'agy', timeoutMs: 0, idleTimeoutMs: 0 })
+  assert.equal(disabled.timeoutMs, 0)
+  assert.equal(disabled.idleTimeoutMs, 0)
+})
+
+test('Config leaves the wall clock unset and defaults the idle budget to 30 minutes', () => {
+  const config = Config({})
+  assert.equal(config.timeoutMs, undefined)
+  assert.equal(config.idleTimeoutMs, 1_800_000)
+})
+
 test('Config keeps image input opt-in and supports the experimental bridge flag', () => {
   assert.equal(Config({}).imageInput, undefined)
   assert.equal(Config({}).transport, 'one-shot')

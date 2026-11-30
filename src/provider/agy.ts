@@ -2063,7 +2063,8 @@ export class AgyAdapter extends LlmAdapter {
     if (useToolBridge && sessionKey !== undefined) toolBridge.setSession(sessionKey)
     // A tool the host runs for this session produces no AGY output, so the
     // bridge's activity events pause this turn's idle clock while it runs.
-    // Same key as setSession: the MCP handle AGY sends back is that sessionId.
+    // Registered under the DSH session id; the bridge emits the event under
+    // both that transport handle and AGY's own `_meta.sessionId`.
     const toolActivityReleases: Array<() => void> = []
     const idleControl: IdleControlBinding | undefined = sessionKey === undefined
       ? undefined

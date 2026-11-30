@@ -122,9 +122,11 @@ export interface DshMcpBridgeOptions {
   /**
    * `onToolActivity`: activity signal around host tool execution: 'start' right before the host
    * runs the call, 'end' once it settles (failure included), so a caller can
-   * park its inactivity clock while a tool is in flight. Only the real
-   * `tools.execute` path reports: the discover and batch branches are local
-   * and take milliseconds, so they are not worth a pause window.
+   * park its inactivity clock while a tool is in flight. The event fires once
+   * per session key the call can be attributed to (AGY's `_meta.sessionId` and
+   * the transport handle), so a listener registered under either key sees it.
+   * Only the real `tools.execute` path reports: the discover and batch branches
+   * are local and take milliseconds, so they are not worth a pause window.
    */
   readonly onToolActivity?: (phase: 'start' | 'end', sessionHandle: string) => void
 }
@@ -248,7 +250,7 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
         )
         return projection.tools
       },
-      callTool: (sessionHandle, name, args) => executeDshTool(options, sessionHandle, name, args),
+      callTool: (sessionHandle, name, args, sessionKeys) => executeDshTool(options, sessionHandle, name, args, sessionKeys),
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })
   } catch (error) {
@@ -534,6 +536,7 @@ async function executeDshTool(
   sessionHandle: string,
   name: string,
   args: Record<string, unknown>,
+  sessionKeys?: readonly string[],
 ): Promise<McpCallResult> {
   if (name === DISCOVER_TOOLS_DESCRIPTOR.name) {
     const agent = await agentOf(options, sessionHandle)
@@ -639,7 +642,12 @@ async function executeDshTool(
   // is a batch of exactly one. `arguments` travels as JSON text because that is
   // what the host parses, and invalid JSON must reach the tool's own diagnostics
   // instead of being swallowed here.
-  options.onToolActivity?.('start', sessionHandle)
+  // Emit under every key that can name this session, not just the resolved
+  // one: AGY stamps its own `_meta.sessionId` on each request while the
+  // adapter registered under the DSH session id, so a single key would make the
+  // pause depend on those two being the same value.
+  const activityKeys = [...new Set([sessionHandle, ...(sessionKeys ?? [])])].filter(key => key.length > 0)
+  for (const key of activityKeys) options.onToolActivity?.('start', key)
   let batch: DshToolBatchResultLike
   try {
     batch = await options.tools.execute({
@@ -648,7 +656,7 @@ async function executeDshTool(
       signal: controller.signal,
     })
   } finally {
-    options.onToolActivity?.('end', sessionHandle)
+    for (const key of activityKeys) options.onToolActivity?.('end', key)
   }
   const settled = settledResultOf(batch, callId)
   if (settled === undefined) {

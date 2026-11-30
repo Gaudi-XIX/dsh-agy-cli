@@ -70,8 +70,18 @@ export interface McpServerHandlers {
   readonly instructions: string
   /** Tools exposed for one session; re-read on every `tools/list`. */
   listTools(sessionId: string): Promise<readonly McpToolDescriptor[]>
-  /** Execute one tool call for a session. Rejections become `isError` results. */
-  callTool(sessionId: string, name: string, args: Record<string, unknown>): Promise<McpCallResult>
+  /**
+   * Execute one tool call for a session. Rejections become `isError` results.
+   * `sessionKeys` carries every key that can name the session (the client's own
+   * `_meta.sessionId` and the transport handle) so the executor can attribute
+   * the call without depending on either one alone.
+   */
+  callTool(
+    sessionId: string,
+    name: string,
+    args: Record<string, unknown>,
+    sessionKeys?: readonly string[],
+  ): Promise<McpCallResult>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -201,7 +211,12 @@ export class McpServerSession {
       throw new McpRpcError(MCP_ERROR_CODES.invalidParams, 'tools/call arguments must be an object')
     }
     try {
-      return await this.handlers.callTool(this.resolveSession(params), name, rawArguments ?? {})
+      return await this.handlers.callTool(
+        this.resolveSession(params),
+        name,
+        rawArguments ?? {},
+        this.resolveSessionKeys(params),
+      )
     } catch (error) {
       // A failing DSH tool is an expected outcome, not a protocol error: the
       // model has to see the failure text to decide what to do next.
@@ -218,9 +233,21 @@ export class McpServerSession {
    * `_meta` at all.
    */
   private resolveSession(params: Record<string, unknown>): string {
+    return this.resolveSessionKeys(params)[0] ?? ''
+  }
+
+  /**
+   * Every key that can name the session this request belongs to: the client's
+   * own `_meta.sessionId` first, then the transport handle the adapter pointed
+   * at the DSH session. The tool executor emits its activity event under each
+   * key, so a pause does not depend on AGY's handle and the DSH session id
+   * being the same value.
+   */
+  private resolveSessionKeys(params: Record<string, unknown>): readonly string[] {
     const requested = sessionOf(params)
-    if (requested.length > 0) return requested
-    return this.sessionHandle
+    const keys: string[] = requested.length > 0 ? [requested] : []
+    if (this.sessionHandle.length > 0 && !keys.includes(this.sessionHandle)) keys.push(this.sessionHandle)
+    return keys
   }
 }
 
