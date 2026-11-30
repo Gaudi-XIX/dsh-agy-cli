@@ -155,7 +155,18 @@ async function writeConfig(path: string, root: Record<string, unknown>): Promise
   }
   const temporary = `${path}.dsh-agy-cli.tmp`
   await writeFile(temporary, `${JSON.stringify(root, null, 2)}\n`, { encoding: 'utf8' })
-  await rename(temporary, path)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(temporary, path)
+      break
+    } catch (error) {
+      // Fresh temp files are briefly held open by AV/indexer on Windows.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+      if (!transient || attempt >= 12) throw error
+      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
+    }
+  }
 }
 
 /**

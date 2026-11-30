@@ -13,9 +13,14 @@
  * `sessionController.resolveAgent()`, because the DSH approval service denies
  * any call that has no agent to route through.
  */
-import { randomUUID } from 'node:crypto'
-import { mountMcpEndpoint, type DshWebServerLike, type McpEndpoint } from './endpoint.js'
-export type { DshWebServerLike, McpEndpoint }
+import { randomBytes, randomUUID } from 'node:crypto'
+import {
+  mountMcpEndpoint,
+  type DshWebServerLike,
+  type McpEndpoint,
+  type McpEndpointIdentity,
+} from './endpoint.js'
+export type { DshWebServerLike, McpEndpoint, McpEndpointIdentity }
 import {
   agyConfigRoot,
   agySettingsRoot,
@@ -103,6 +108,8 @@ export interface DshMcpBridgeOptions {
    */
   readonly adaptiveBaseOnly?: boolean | undefined
   readonly serverVersion: string
+  /** First-mount MCP identity reused when this bridge is rebuilt. */
+  readonly identity?: McpEndpointIdentity
   /** Overrides the AGY MCP-config root; tests pass a temporary directory. */
   readonly agyConfigRoot?: string | undefined
   /**
@@ -120,6 +127,8 @@ export interface DshMcpBridge {
   /** Why the bridge is not active, when it is not. */
   readonly inactiveReason: string | undefined
   readonly endpoint: McpEndpoint | undefined
+  /** First-mount route/token identity, stable across rebuilds. */
+  readonly identity: McpEndpointIdentity
   /** URL AGY reaches the bridge on; undefined until the bridge is live. */
   readonly url: string | undefined
   /** Point the bridge at the DSH session owning the next AGY turn. */
@@ -183,12 +192,17 @@ function getSessionMountedTools(sessionHandle?: string): Set<string> {
 }
 
 export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<DshMcpBridge> {
+  const identity = options.identity ?? {
+    token: randomBytes(32).toString('hex'),
+    routeSegment: randomBytes(16).toString('hex'),
+  }
   const inactive = (reason: string): DshMcpBridge => {
     options.logger?.(`dsh mcp bridge inactive: ${reason}`)
     return {
       active: false,
       inactiveReason: reason,
       endpoint: undefined,
+      identity,
       url: undefined,
       setSession: () => {},
       dispose: async () => {},
@@ -213,6 +227,7 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
       return inactive('host tools service exposed no tools')
     }
     endpoint = mountMcpEndpoint(options.webServer, {
+      identity,
       serverName: AGY_MCP_SERVER_NAME,
       serverVersion: options.serverVersion,
       instructions: INSTRUCTIONS,
@@ -262,6 +277,7 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     active: true,
     inactiveReason: undefined,
     endpoint,
+    identity,
     url: endpoint.url,
     setSession: handle => endpoint.setSession(handle),
     dispose: async () => {
@@ -274,6 +290,132 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
       }).catch(() => {})
     },
   }
+}
+
+const MCP_BRIDGE_STATE = Symbol.for('dsh-agy-cli.mcpBridgeState')
+
+interface BridgeInputs {
+  readonly webServer: DshWebServerLike
+  readonly tools: DshToolRuntimeLike
+  readonly serverVersion: string
+  readonly toolAllowlist: readonly string[] | undefined
+  readonly adaptiveBaseOnly: boolean | undefined
+  readonly agyConfigRoot: string | undefined
+  readonly agySettingsRoot: string | undefined
+}
+
+interface LiveBridge {
+  readonly bridge: DshMcpBridge
+  readonly inputs: BridgeInputs
+  releaseTimer: ReturnType<typeof setTimeout> | undefined
+}
+
+interface RootBridgeState {
+  readonly identities: Map<string, McpEndpointIdentity>
+  readonly live: Map<string, LiveBridge>
+}
+
+function bridgeStateOf(root: object): RootBridgeState {
+  const record = root as Record<symbol, RootBridgeState | undefined>
+  let state = record[MCP_BRIDGE_STATE]
+  if (state === undefined) {
+    state = {
+      identities: new Map<string, McpEndpointIdentity>(),
+      live: new Map<string, LiveBridge>(),
+    }
+    record[MCP_BRIDGE_STATE] = state
+  }
+  return state
+}
+
+function bridgeInputsOf(options: DshMcpBridgeOptions): BridgeInputs {
+  return {
+    webServer: options.webServer,
+    tools: options.tools,
+    serverVersion: options.serverVersion,
+    toolAllowlist: options.toolAllowlist,
+    adaptiveBaseOnly: options.adaptiveBaseOnly,
+    agyConfigRoot: options.agyConfigRoot,
+    agySettingsRoot: options.agySettingsRoot,
+  }
+}
+
+function sameToolAllowlist(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  if (a.length !== b.length) return false
+  return a.every((name, index) => name === b[index])
+}
+
+function sameBridgeInputs(left: BridgeInputs, right: BridgeInputs): boolean {
+  return left.webServer === right.webServer
+    && left.tools === right.tools
+    && left.serverVersion === right.serverVersion
+    && sameToolAllowlist(left.toolAllowlist, right.toolAllowlist)
+    && left.adaptiveBaseOnly === right.adaptiveBaseOnly
+    && left.agyConfigRoot === right.agyConfigRoot
+    && left.agySettingsRoot === right.agySettingsRoot
+}
+
+function clearReleaseTimer(live: LiveBridge): void {
+  if (live.releaseTimer === undefined) return
+  clearTimeout(live.releaseTimer)
+  live.releaseTimer = undefined
+}
+
+export function dshMcpBridgeKey(
+  options: Pick<DshMcpBridgeOptions, 'agyConfigRoot' | 'agySettingsRoot'>,
+): string {
+  return JSON.stringify([options.agyConfigRoot ?? null, options.agySettingsRoot ?? null])
+}
+
+export function retainDshMcpBridge(root: object, key: string): void {
+  const live = bridgeStateOf(root).live.get(key)
+  if (live === undefined) return
+  clearReleaseTimer(live)
+}
+
+export async function acquireDshMcpBridge(
+  root: object,
+  key: string,
+  options: DshMcpBridgeOptions,
+): Promise<DshMcpBridge> {
+  const state = bridgeStateOf(root)
+  let identity = state.identities.get(key)
+  if (identity === undefined) {
+    identity = options.identity ?? {
+      token: randomBytes(32).toString('hex'),
+      routeSegment: randomBytes(16).toString('hex'),
+    }
+    state.identities.set(key, identity)
+  }
+
+  const inputs = bridgeInputsOf(options)
+  const live = state.live.get(key)
+  if (live !== undefined) {
+    clearReleaseTimer(live)
+    if (sameBridgeInputs(live.inputs, inputs)) return live.bridge
+    state.live.delete(key)
+    await live.bridge.dispose().catch(() => {})
+  }
+
+  const bridge = await startDshMcpBridge({ ...options, identity })
+  state.live.set(key, { bridge, inputs, releaseTimer: undefined })
+  return bridge
+}
+
+export function releaseDshMcpBridge(root: object, key: string): void {
+  const state = bridgeStateOf(root)
+  const live = state.live.get(key)
+  if (live === undefined || live.releaseTimer !== undefined) return
+  live.releaseTimer = setTimeout(() => {
+    if (state.live.get(key) !== live) return
+    state.live.delete(key)
+    void live.bridge.dispose().catch(() => {})
+  }, 0)
 }
 
 /**
