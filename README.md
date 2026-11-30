@@ -226,6 +226,7 @@ npm ci --ignore-scripts
 npm run typecheck
 npm test        # 完整 tsc 构建后执行全量测试
 npm run verify  # 依次执行 typecheck + test + npm pack --dry-run
+npm run agy:pin # 校验本机 agy 版本：一致 exit 0 / 漂移 exit 1 / 读不到 exit 2
 ```
 
 ---

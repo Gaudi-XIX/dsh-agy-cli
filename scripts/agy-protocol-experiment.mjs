@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { buildAgyChildEnv } from '../lib/agy/child-env.js'
 import { encodeAgyStreamInput, sanitizeAgyProtocolRecord, summarizeAgyProtocolValue } from '../lib/agy/stream-protocol.js'
 import { resolveAgyExecutable } from '../lib/agy/process.js'
 import { DEFAULT_MODEL } from '../lib/provider/config.js'
@@ -96,6 +97,7 @@ async function runSample(maxRequests) {
   const child = spawn(executable, args, {
     shell: false,
     windowsHide: true,
+    env: buildAgyChildEnv(process.env),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const records = []
