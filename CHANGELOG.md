@@ -8,7 +8,7 @@
 
 ### Changed
 
-- **AGY 请求超时的判定口径改为「只认空闲」**（`src/provider/config.ts`、`src/agy/process.ts`、`src/agy/persistent-transport.ts`、`src/agy/experimental-transport.ts`、`src/provider/agy.ts`）：墙钟 `timeoutMs` 不再默认挂上，配置项省略或取 `0` 表示不设墙钟上限，只有显式给出正数时才按原阶梯终止进程树；空闲预算 `idleTimeoutMs` 默认 30 分钟（1_800_000 ms），取 `0` 表示关闭空闲判定，不再要求它小于 `timeoutMs`（墙钟可能不存在）。宿主代跑工具期间，该会话请求的空闲计时暂停，工具返回后以整份空闲预算重新计时。运行态 `cordis.patch.yml` 中原有的 `timeoutMs` 与 `idleTimeoutMs` 两项覆写已删除，以免与新的默认口径相抵；该文件的改前备份与还原命令见本卡 change 目录的 `apply-summary.md`。
+- **AGY 请求超时的判定口径改为「只认空闲」**（`src/provider/config.ts`、`src/agy/process.ts`、`src/agy/persistent-transport.ts`、`src/agy/experimental-transport.ts`、`src/provider/agy.ts`）：墙钟 `timeoutMs` 不再默认挂上，配置项省略或取 `0` 表示不设墙钟上限，只有显式给出正数时才按原阶梯终止进程树；空闲预算 `idleTimeoutMs` 默认 30 分钟（1_800_000 ms），取 `0` 表示关闭空闲判定，不再要求它小于 `timeoutMs`（墙钟可能不存在）。宿主代跑工具期间，该会话请求的空闲计时暂停，工具返回后以整份空闲预算重新计时。运行态 `cordis.patch.yml` 中原有的 `timeoutMs` 与 `idleTimeoutMs` 两项覆写已删除，以免与新的默认口径相抵；该文件的改前备份与还原命令见本卡 change 目录的 `apply-summary.md`。对应 `0c0e088`、`9da0bbe`。
 
 ### Fixed
 
