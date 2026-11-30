@@ -258,7 +258,7 @@ async function main() {
         || doctorParsed.profile?.effective?.dumpStatus !== 'ok'
         || doctorParsed.profile?.effective?.provider !== 'agy'
         || doctorParsed.profile?.effective?.model !== 'gemini-3.1-pro'
-        || doctorParsed.profile?.effective?.agent !== 'dsh-agy-mcp-executor'
+        || doctorParsed.profile?.effective?.agent != null  // dsh-owned default Agent: dumped config carries no agent preset
         || doctorParsed.profile?.effective?.sessionMode !== 'full'
         || doctorParsed.profile?.effective?.imageInput !== 'experimental'
         || JSON.stringify(doctorParsed.profile?.effective?.modelCapability?.inputModalities) !== '["text","image"]'))) {

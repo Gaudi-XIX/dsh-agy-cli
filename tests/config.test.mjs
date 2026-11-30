@@ -265,19 +265,18 @@ test('cordis.patch.yml defines DSH-owned bundle defaults while library defaults 
   assert.equal(toolPolicyMatch?.[1], 'dsh-owned')
   assert.equal(providerMatch?.[1], 'agy')
   assert.equal(modelMatch?.[1], 'gemini-3.1-pro')
-  // BOTH spellings must name an installed AGY template. This assertion used to
-  // pin `deepseek-proxy`, which only ever existed in the upstream author's own
-  // environment: the shipped bundle therefore failed with `unknown agent` on
-  // every fresh install. Pin the installable name instead, and check the bundle
-  // and the library default agree.
-  assert.equal(agentMatch?.[1], 'dsh-agy-mcp-executor')
+  // dsh-owned short-circuits the agent field (src/provider/agy.ts:677), so the
+  // shipped bundle must not name an AGY template at all: no name means no
+  // `unknown agent` failure on a fresh install. The library default is inert
+  // for dsh-owned and remains available to non-dsh-owned callers.
+  assert.equal(agentMatch, null)
   assert.equal(sessionModeMatch?.[1], 'full')
 
   // Verify library defaults are disabled and reject
   const libraryDefault = Config({})
   assert.equal(readEnabled(libraryDefault), false)
   assert.equal(libraryDefault.toolPolicy, 'reject')
-  assert.equal(libraryDefault.agent, agentMatch?.[1])
+  assert.equal(libraryDefault.agent, 'dsh-agy-mcp-executor')
 })
 
 test('public Config remains safe while BundleConfig exposes ready defaults', () => {
