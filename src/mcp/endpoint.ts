@@ -39,6 +39,11 @@ export interface DshWebRoute {
   readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 }
 
+export interface McpEndpointIdentity {
+  readonly token: string
+  readonly routeSegment: string
+}
+
 export interface McpEndpointOptions {
   readonly serverName: string
   readonly serverVersion: string
@@ -46,6 +51,7 @@ export interface McpEndpointOptions {
   readonly listTools: (sessionId: string) => Promise<readonly McpToolDescriptor[]>
   readonly callTool: (sessionId: string, name: string, args: Record<string, unknown>) => Promise<McpCallResult>
   readonly logger?: (message: string) => void
+  readonly identity?: McpEndpointIdentity
 }
 
 export interface McpEndpoint {
@@ -106,8 +112,8 @@ export function mountMcpEndpoint(
   webServer: DshWebServerLike,
   options: McpEndpointOptions,
 ): McpEndpoint {
-  const token = randomBytes(32).toString('hex')
-  const routeSegment = randomBytes(16).toString('hex')
+  const token = options.identity?.token ?? randomBytes(32).toString('hex')
+  const routeSegment = options.identity?.routeSegment ?? randomBytes(16).toString('hex')
   const path = `/api/dsh-agy-cli/mcp/${routeSegment}`
   // The AGY conversation this bridge currently serves. AGY sends its own
   // session id when it has one; otherwise the transport handle is this value,

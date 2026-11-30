@@ -99,7 +99,10 @@ export {
   prepareAgyPrompts,
 } from './provider/image-bridge.js'
 import {
-  startDshMcpBridge,
+  acquireDshMcpBridge,
+  dshMcpBridgeKey,
+  releaseDshMcpBridge,
+  retainDshMcpBridge,
   type DshMcpBridge,
   type DshSessionControllerLike,
   type DshToolRuntimeLike,
@@ -325,6 +328,7 @@ export function apply(ctx: Context, config: ConfigType): void {
   let toolBridgeError: string | undefined
   const wantsBridge = activeConfig.mcpBridge !== false
     && activeConfig.toolPolicy === 'dsh-owned'
+  const bridgeKey = dshMcpBridgeKey({})
   if (wantsBridge) {
     /**
      * Both carrier services mount after this plugin under the shipped desktop
@@ -347,6 +351,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       }
     }
     ctx.effect(() => {
+      retainDshMcpBridge(ctx.root, bridgeKey)
       let cancelled = false
       void (async () => {
         const [webServer, tools] = await Promise.all([
@@ -354,7 +359,7 @@ export function apply(ctx: Context, config: ConfigType): void {
           waitForService(() => ctx.get('tools') as DshToolRuntimeLike | undefined, BRIDGE_SERVICE_WAIT_MS),
         ])
         if (cancelled) return
-        const bridge = await startDshMcpBridge({
+        const bridge = await acquireDshMcpBridge(ctx.root, bridgeKey, {
           webServer: webServer as DshWebServerLike,
           tools: tools as DshToolRuntimeLike,
           // Late-bound on purpose: this plugin loads before the Session
@@ -382,7 +387,7 @@ export function apply(ctx: Context, config: ConfigType): void {
           },
         })
         if (cancelled) {
-          await bridge.dispose()
+          releaseDshMcpBridge(ctx.root, bridgeKey)
           return
         }
         toolBridge = bridge
@@ -394,11 +399,9 @@ export function apply(ctx: Context, config: ConfigType): void {
         toolBridgeError = error instanceof Error ? error.message : String(error)
         logger.warn('dsh mcp bridge failed to start: %s', toolBridgeError)
       })
-      return async () => {
+      return () => {
         cancelled = true
-        const bridge = toolBridge
-        toolBridge = undefined
-        await bridge?.dispose()
+        releaseDshMcpBridge(ctx.root, bridgeKey)
       }
     })
   }
