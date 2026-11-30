@@ -96,7 +96,7 @@ For local checkout development, link the repository into the DSH profile (`node_
 
 ```powershell
 npm run build
-npx @deepseek-ai/dsh plugin --profile desktop add link:F:/AgentData/dsh-agy-cli
+npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
 ```
 
 ### Install bundled Agent templates (optional)
@@ -115,7 +115,7 @@ Templates write into `~/.gemini/antigravity-cli/gemini-root-config/agents` (use 
 ## `npm run quota` usage
 
 ```powershell
-cd F:\AgentData\dsh-agy-cli
+cd F:\defws\dsh-agy-cli
 npm run quota
 ```
 
