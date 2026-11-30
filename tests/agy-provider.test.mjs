@@ -8,6 +8,7 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { AgyAdapter } from '../lib/provider/agy.js'
 import { SessionRegistry } from '../lib/session/store.js'
 import { FileSessionStore } from '../lib/session/file-store.js'
+import { buildAgyArgs } from '../lib/agy/process.js'
 import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
 import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
@@ -393,9 +394,12 @@ test('experimental image bridge stages AttachmentStore bytes, exposes a director
   assert.ok(observedImagePath)
   assert.equal(existsSync(observedImagePath), false)
   assert.equal(existsSync(dirname(observedImagePath)), false)
-  assert.equal(captured[0]?.agent, 'dsh-agy-image-view')
-  assert.equal(captured[0]?.mode, 'plan')
+  // An image-bearing turn keeps the default agent now: the staged directories
+  // travel in addDirs and the view_file path gate lives in the provider.
+  assert.equal(captured[0]?.agent, undefined)
+  assert.equal(captured[0]?.mode, undefined)
   assert.equal(captured[0]?.addDirs.some(directory => directory === dirname(observedImagePath)), true)
+  assert.equal(observedImagePath.includes('dsh-agy-image-'), true)
 
   const models = await adapter.listModels('agy-test')
   assert.deepEqual(models[0]?.inputModalities, ['text', 'image'])
@@ -554,6 +558,47 @@ test('experimental image bridge narrowly permits staged view_file events with DS
   assert.equal(existsSync(stagedPath), false)
 })
 
+test('an image-bearing turn builds CLI argv without --agent', async () => {
+  const captured = []
+  const attachment = {
+    attachmentId: 'attachment-argv-fixture',
+    mediaType: 'image/png',
+    bytes: 4,
+    width: 1,
+    height: 1,
+  }
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'dsh-owned',
+    imageInput: 'experimental',
+  }, {
+    attachmentStore: {
+      readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
+    },
+    runAgyProcess: async requestValue => {
+      captured.push(requestValue)
+      requestValue.onStdoutLine?.(JSON.stringify({
+        event: 'result',
+        result: { status: 'SUCCESS', response: 'pixel answer' },
+      }))
+      return result()
+    },
+  })
+
+  for await (const _chunk of adapter.stream({
+    ...request,
+    system: 'Describe the image using view_file.',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
+  })) {}
+
+  // process.ts omits --agent entirely for an undefined agent, so the 4x-quota
+  // non-default agent never reaches the CLI on an image turn.
+  assert.equal(captured[0]?.agent, undefined)
+  const argv = buildAgyArgs(captured[0])
+  assert.equal(argv.includes('--agent'), false)
+  assert.equal(argv.includes('--add-dir'), true)
+})
+
 test('experimental image bridge rejects view_file events outside the staged image set', async () => {
   const attachment = {
     attachmentId: 'attachment-tool-outside',
@@ -640,7 +685,7 @@ test('experimental image bridge fails without AttachmentStore and always cleans 
   assert.equal(existsSync(dirname(stagedPath)), false)
 })
 
-test('experimental image bridge isolates an unverified custom Agent behind the bundled image viewer', async () => {
+test('experimental image input fails closed for a configured Agent without view_file capability', async () => {
   const captured = []
   const adapter = new AgyAdapter({ imageInput: 'experimental', agent: 'deepseek-proxy' }, {
     attachmentStore: {
@@ -650,7 +695,7 @@ test('experimental image bridge isolates an unverified custom Agent behind the b
       { event: 'result', result: { status: 'SUCCESS', response: 'pixel answer' } },
     ], captured),
   })
-  for await (const _chunk of adapter.stream({
+  const imageRequest = {
     ...request,
     messages: [{
       role: 'user',
@@ -659,10 +704,15 @@ test('experimental image bridge isolates an unverified custom Agent behind the b
         attachment: { attachmentId: 'custom-agent', mediaType: 'image/png', bytes: 4, width: 1, height: 1 },
       }],
     }],
-  })) {}
-  assert.equal(captured[0]?.agent, 'dsh-agy-image-view')
-  assert.equal(captured[0]?.mode, 'plan')
-  assert.equal(captured[0]?.disableSlashCommands, true)
+  }
+  // Without a dsh-owned route or an explicit view_file preset, no agent is
+  // swapped in: the image turn fails closed instead of routing to an image
+  // viewer behind the operator's back.
+  await assert.rejects(
+    async () => { for await (const _chunk of adapter.stream(imageRequest)) {} },
+    error => error.code === 'IMAGE_AGENT_UNSUPPORTED',
+  )
+  assert.equal(captured.length, 0)
 })
 
 test('official DSH runtime validates against model-advertised efforts before AGY spawn', async () => {

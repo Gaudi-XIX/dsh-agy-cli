@@ -83,15 +83,15 @@ test('Agent installer rejects conflicts by default and preserves an explicit bac
 // sees a child that died mid-write and reports AGY_INPUT_FAILED. These two tests
 // pin the check that names the real cause instead.
 test('the templates a request can reach are derived from the effective config', () => {
-  // dsh-owned runs the default AGY agent, so no bundled template is required
-  // anymore; only an experimental image mode adds the image preset.
+  // dsh-owned runs the default AGY agent, so no bundled template is required;
+  // an experimental image mode keeps the default agent too (opt-in only).
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'off' }).map(entry => entry.agentName),
     [],
   )
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'experimental' }).map(entry => entry.agentName),
-    ['dsh-agy-image-view'],
+    [],
   )
   assert.deepEqual(
     agentTemplatesForRequest({ toolPolicy: 'dsh-owned' }).map(entry => entry.agentName),
@@ -121,7 +121,8 @@ test('the templates a request can reach are derived from the effective config', 
 test('a missing Agent template is reported before AGY is started', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-agent-missing-'))
   try {
-    const wanted = agentTemplatesForRequest({ toolPolicy: 'dsh-owned', imageInput: 'experimental' })
+    // Explicit opt-in: the image-view preset is still installable on demand.
+    const wanted = agentTemplatesForRequest({ toolPolicy: 'agy-owned', agentPreset: 'image-view' })
     assert.deepEqual(wanted.map(entry => entry.agentName), ['dsh-agy-image-view'])
     const missing = await findMissingAgentTemplates([wanted[0].preset], directory)
     assert.equal(missing.length, 1)

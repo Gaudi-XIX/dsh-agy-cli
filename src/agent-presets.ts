@@ -104,8 +104,9 @@ export function requireAgentPreset(value: string): AgentPreset {
  * profile has no template on disk, so the set that must exist is derivable from
  * the config without starting anything:
  *
- * - `dsh-owned` pins the executor preset, but an image-bearing request swaps in
- *   the image preset, so an enabled `imageInput: experimental` adds it;
+ * - `dsh-owned` runs the default AGY agent for every turn, image-bearing ones
+ *   included, so it needs no bundled template at all; the image preset stays an
+ *   explicit opt-in;
  * - every other tool policy uses the configured `agent` string verbatim. That
  *   string is matched against the bundled names first, because a user who typed
  *   `dsh-agy-read-only` is naming a bundled template and deserves the same
@@ -125,13 +126,11 @@ export function agentTemplatesForRequest(options: {
   }
 
   if (options.toolPolicy === 'dsh-owned') {
-    // dsh-owned runs the default AGY agent behind the hook gate sandbox; no
-    // mcp-executor template is required anymore. The experimental image path
-    // still needs its image-view template.
-    if (options.imageInput === 'experimental') {
-      const image = getAgentPreset('image-view')
-      push(image, image?.agentName)
-    }
+    // dsh-owned runs the default AGY agent behind the hook gate sandbox for
+    // every turn, image-bearing ones included: the model reads staged pixels
+    // through view_file on a known path, which the hook gate allows narrowly,
+    // so no dedicated image template is required. Installing one stays an
+    // explicit opt-in.
     return names
   }
 

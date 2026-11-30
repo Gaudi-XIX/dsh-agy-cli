@@ -24,7 +24,7 @@ export type AgyImageMediaType = typeof IMAGE_MEDIA_TYPES[number]
  * turns are not: the request only accepts a handful of new ones, and rewriting
  * every historical attachment on every turn is pure cost. They are materialized
  * once into this stable cache instead, so their placeholder can still be opened
- * on demand by the image-view Agent (or by the user in Explorer) long after the
+ * on demand by AGY's view_file tool (or by the user in Explorer) long after the
  * turn that uploaded them is over.
  */
 export const IMAGE_HISTORY_CACHE_DIR = join(dshHome(), 'agy-cli', 'image-cache')
@@ -55,7 +55,7 @@ export interface PreparedAgyPrompts {
   imageDirectory: string | undefined
   /** Stable cache holding earlier turns' images; never removed by a turn. */
   imageCacheDirectory: string | undefined
-  /** Exact staged files used to validate the dedicated image Agent's internal view_file events. */
+  /** Exact staged files used to validate the model's view_file events on this turn's images. */
   imagePaths: readonly string[]
   /** True when this request replaced at least one image block with a placeholder. */
   bridgeActive: boolean
@@ -76,7 +76,7 @@ interface StagedImage {
 
 export interface ImageBridgeOptions {
   enabled: boolean
-  /** Only a bundled preset with a verified view_file whitelist may read staged images. */
+  /** Whether this route may read staged images with AGY's view_file tool. */
   agentCanViewFile: boolean
   attachmentStore: AgyImageAttachmentStore | undefined
   signal?: AbortSignal
@@ -320,8 +320,8 @@ function lastAssistantIndex(messages: readonly RequestMessage[]): number {
  * message, and a conversation accumulates images forever, so counting the whole
  * replayed history used to kill every later turn once a fifth image existed.
  * Earlier turns keep a placeholder that still points at a real file under
- * `IMAGE_HISTORY_CACHE_DIR`, so nothing is thrown away — the image-view Agent
- * can open it the moment the model actually needs it, one turn or fifty turns
+ * `IMAGE_HISTORY_CACHE_DIR`, so nothing is thrown away — the model's view_file
+ * call can open it the moment it actually needs it, one turn or fifty turns
  * later, and the user can open the same path in Explorer.
  */
 export async function prepareAgyPrompts(
@@ -351,11 +351,11 @@ export async function prepareAgyPrompts(
     for (const ref of imageRefsOf(message.content)) bucket.push(ref)
   })
 
-  // Only a turn that itself carries images needs the image-view Agent; a
-  // history-only turn keeps its cached placeholders and must not be rejected.
+  // Only a turn that itself carries images needs staged pixels; a history-only
+  // turn keeps its cached placeholders and must not be rejected.
   if (currentRefs.length > 0 && !bridgeOptions.agentCanViewFile) {
     throw new AgyImageBridgeError(
-      'Experimental image input requires the bundled image-view Agent with view_file',
+      'Experimental image input requires a route whose policy allows view_file on staged images',
       'IMAGE_AGENT_UNSUPPORTED',
     )
   }
