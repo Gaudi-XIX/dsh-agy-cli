@@ -60,10 +60,11 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 - **8.8KB output folding & ANSI sanitization**: Folds tool outputs at 8800 bytes (preserving head and tail) to avoid upstream 10KB temp-file spills, while stripping ANSI escape sequences and `\r` progress noise (`src/mcp/output-filter.ts`).
 - **Historical output folding & prompt cloak**: Folds historical tool results exceeding `toolResultFoldThresholdBytes` (default 2048 bytes) and softens blunt trigger patterns via `promptCloak` (`src/provider/prompt-budget.ts`, `src/provider/prompt-cloak.ts`).
 - **Non-rollback streaming state machine**: `stdinMode: 'hold'` keeps stdin open until the closing `result` line arrives so AGY never cancels delivered text mid-turn.
+- **Harness tag & cancellation-noise scrubbing in the text stream**: an incremental sanitizer (`src/provider/transform/sanitizer.ts`) sits between parsing and output, stripping harness-internal tags leaked into model text (`<system_message>`, `<task_notification>`, `<subagents>` and 11 others) along with their bodies, plus stitched `context canceled` / `The request was cancelled by the client.` noise. Tag names and phrases split across deltas are recovered across chunks, while legitimate text like `a < b` and `<div>` is preserved verbatim (`tests/sanitizer.test.mjs`).
 
 ---
 
-## Capabilities added through 0.17.0
+## Capabilities added through 0.18.0
 
 1. **180s process watchdog with tree-kill escalation** (`src/agy/process.ts`): Defaults to `DEFAULT_WATCHDOG_MS = 180_000` with a 3s graceful window (`WATCHDOG_GRACEFUL_MS = 3_000`) before process-tree termination.
 2. **Local no-login quota sniffer (`npm run quota`)** (`src/quota/`, `scripts/check-quota.mjs`): Reads ports from local CLI logs and `csrf_token` from the running `language_server` process to query local ConnectRPC quota endpoints.
@@ -74,6 +75,8 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 7. **Full skills passthrough**: `ensureAgyGlobalSkills()` (`src/agy/skills-config.ts`) idempotently adds `~/.agents/skills` to `~/.gemini/config/skills.json` while preserving user entries; workspace `.agents/skills` rely on native `cwd` discovery with no allowlist, and non-preset main turns omit `--disable-slash-commands`.
 8. **Quota-refresh catalog sync & flag conflict suppression**: `refresh-quota` invokes `discover(..., { force: true })` to bypass the 5-minute cache and cooldown and adopts the returned catalog in the UI; `--disable-slash-commands` and `--mode` conflicts are symmetrically suppressed across `one-shot` and `persistent` spawn paths.
 9. **Discovery deadline, hide-list removal & turn-scoped image preset**: Removes the hardcoded 4s `DISCOVERY_AWAIT_MS` deadline in favor of `modelDiscoveryTimeoutMs` (default 10s, min 100 / max 30000), uses peek-first `/status` + startup warm-up, removes `hiddenModels` completely (discovered models are always visible), and swaps to the `image-view` preset only when the current turn carries images (`turnHasImages`).
+10. **`dsh-owned` default agent + hook-gate sandbox**: `dsh-owned` sessions no longer pass `--agent dsh-agy-mcp-executor` (since AGY 1.5.17, `--agent` sessions are billed at 4x quota) and run on the default agent (1x quota); tool boundaries are held by a fail-closed PreToolUse hook gate — each adapter pins `cwd` to `<DSH_HOME>/agy-cli/sandbox-v1/`, only allowlisted tool calls pass, and hook errors or tampered assets deny rather than widen access (`src/agy/hook-gate.ts`, new `AGY_HOOK_GATE_FAILED` error code).
+11. **Harness tag & cancellation-noise scrubbing in the text stream** (`src/provider/transform/sanitizer.ts`): text deltas from both one-shot and persistent paths pass through an incremental sanitizer before output, stripping 14 harness-internal tags and `context canceled` / `The request was cancelled by the client.` noise leaked into model text, recovering tags and phrases split across deltas while preserving legitimate text verbatim.
 
 ---
 

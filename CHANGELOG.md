@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.18.0] - 2026-11-30
+
+### Added
+
+- **`dsh-owned` 改走默认 Agent + PreToolUse hook 门禁沙箱**（`src/agy/hook-gate.ts`、`src/agy/process.ts`、`src/provider/agy.ts`、`src/provider/config.ts`、`src/web/router.ts`）：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`。AGY 自 1.5.17 起，用 `--agent` 创建的会话按 4x Gemini 配额计费，这些会话改跑默认 Agent（1x 配额），工具边界改由一层 fail-closed 的 PreToolUse hook 门禁收紧：每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，其中预置 `.agents/hooks.json`、`.agents/hook/tool-gate.mjs` 及 Windows `.cmd` 包装、`AGENTS.md`、`.agents/skills.json`；门禁只放行白名单内的工具调用（仅 `call_mcp_tool` 且 `ServerName=dsh`），其余一律拒绝。两层 fail-closed：hook 对任何非 allow 决策和自身错误路径都拒绝，preflight 每轮请求前重建沙箱，资产缺失或被篡改即中止本轮而不是静默放宽权限（新增 `AGY_HOOK_GATE_FAILED` 错误码）。`disableSlashCommands` 对 `dsh-owned` 与显式 agent 预设保持开启。`agents/dsh-agy-mcp-executor.md` 模板（`excludeDefaultComponents: true`）保留作显式 `agent` 与回退用途，不依赖任何私有逆向参数。对应 `681c8df`。
+
+### Fixed
+
+- **文本增量流里漏出的 harness 标签与取消噪声**（`src/provider/transform/sanitizer.ts`、`src/provider/agy.ts`）：新增增量清洗器插在 stream-json 解析与 text-delta 输出之间。两层：PhraseFilter 删除固定短语（harness preamble "The following is a <SYSTEM_MESSAGE> not actually sent by the user"、被拼在一起的 "context canceledThe request was cancelled by the client." 与单独的 "The request was cancelled by the client."，`markAborted()` 后裸的 "context canceled"）；TagScanner 按白名单删除 14 种 harness 内部标签（`system_message`、`system_notification`、`system_information`、`system_instruction`、`task_notification`、`task_output`、`context`、`messaging`、`user_request`、`scratchpad`、`mcp_servers`、`subagents`、`artifacts`、`ask_question`）及开闭标签之间的正文，孤立闭标签/自闭合标签只删自身 token，普通 `<div>`、`a < b`、裸 `<` 逐字保留；PhraseFilter 先跑，避免 preamble 里的 `<SYSTEM_MESSAGE>` 先被扫标签后残留 "The following is a "。跨 delta 切分（标签名或短语被切开）靠保留尾部恢复，`MAX_TAG_LOOKAHEAD = 64`、`MIN_HOLD_LENGTH = 4`。one-shot 与 persistent 两条流式路径都在 text-delta 输出前过 `sanitizer.push()`、结尾过 `flush()`，abort 时调 `markAborted()`；最终回复后缀拼接改用未清洗的 `rawModelText`，避免把正文里的合法内容一起改掉。对应 `6dd9183`。
+- **会话存储文档与实现对齐**（`src/session/README.md`）：改正此前"插件重启映射丢失／M5／内存实现"的过时描述——实际由 `FileSessionStore` 落盘（`index.ts:419-420` 装配），30 天 `maxAge`、`MAX_SESSION_RECORDS = 2000`、`chainHash` / `tailHashes` 指纹与 `markCancelled` 取消标记。对应 `6dd9183`。
+
 ## [0.17.2] - 2026-11-27
 
 安全修复：面板的 6 条 HTTP 路由此前只用 `isLoopback(remoteAddress)` 挡外部访问，挡不住浏览器里打开的网页跨站调用配置与额度接口。现在它们在 loopback 判定之后接宿主 DSH 的 `requestRejection` 准入检查：跨站请求 403、未认证 401、取不到宿主服务或检查抛错一律 403（fail-closed）。MCP 端点仍走 Bearer token + 随机路径段，不受影响。补 5 条拒否测试。对应 `1a0739d`。

@@ -60,10 +60,11 @@
 - **8.8KB 输出安全折叠与 ANSI 清洗**：主动将单次工具返回折叠在 8800 字节内（保留首尾关键内容），避开上游 CLI 超过 10KB 强制落盘临时文件并迫使模型二次读取的额外开销；同步清洗 ANSI 颜色控制符与 `\r` 进度条刷新噪音（`src/mcp/output-filter.ts`）。
 - **历史长输出自适应折叠与脱敏清洗**：超过 `toolResultFoldThresholdBytes`（默认 2048 字节）的历史工具结果折成首尾摘要；`promptCloak` 对敏感模式做温和脱敏以提升长程稳定性（`src/provider/prompt-budget.ts`、`src/provider/prompt-cloak.ts`）。
 - **流式防回滚状态机**：默认 `stdinMode: 'hold'` 保持管道直到收到终止 `result` 帧，避免过早 EOF 触发官方 `store manager` 取消已输出的生成内容。
+- **正文流 harness 标签与取消噪声清洗**：新增增量清洗器（`src/provider/transform/sanitizer.ts`）插在解析与输出之间，逐 delta 剥掉模型正文里漏出的 harness 内部标签（`<system_message>`、`<task_notification>`、`<subagents>` 等 14 种）及其正文，以及被拼在一起的 `context canceled` / `The request was cancelled by the client.` 取消噪声；跨 delta 切开的标签名与短语会跨片恢复，普通 `a < b`、`<div>` 等合法文本逐字保留（`tests/sanitizer.test.mjs`）。
 
 ---
 
-## 0.17.0 能力清单
+## 0.18.0 能力清单
 
 1. **进程看门狗（180s 超时 + 树杀优雅终止）**：`src/agy/process.ts` 默认设置 `DEFAULT_WATCHDOG_MS = 180_000`（未显式配置更长 `timeoutMs` 时生效），到期先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。
 2. **本地免登录配额统计（`npm run quota`）**：`src/quota/`（`discovery.ts`、`summary.ts`）配合 `scripts/check-quota.mjs` 实现无浏览器查额，自动扫描日志端口与进程 `csrf_token` 并通过本地 ConnectRPC 读取各模型剩余配额与重置倒计时。
@@ -74,6 +75,8 @@
 7. **技能全量透传与原生发现**：`src/agy/skills-config.ts` 在插件启用时幂等更新 `~/.gemini/config/skills.json`，注入 `~/.agents/skills` 全量全局技能目录且完整保留用户原有 `entries` / `inherits`；项目级技能依靠工作区 `cwd` 原生发现 `.agents/skills`，不写技能白名单；无预设的主回合不传 `--disable-slash-commands`。
 8. **刷新额度联动模型目录与 `--mode` 冲突抑制**：面板刷新额度（`refresh-quota`）对模型发现传 `{ force: true }` 跳过 5 分钟 TTL 缓存与失败冷却，前端直接消费返回的新 `catalog` / `catalogModels` 字段；`--disable-slash-commands` 与 `--mode` 的参数冲突在 `one-shot` 与 `persistent` 两条 spawn 路径实现对称抑制。
 9. **模型发现期限、隐藏名单移除与图片预设按需门控**：移除旧 `DISCOVERY_AWAIT_MS` 4 秒硬期限，等待上限统一由配置项 `modelDiscoveryTimeoutMs`（默认 `10000` ms，范围 `100`~`30000` ms）控制；`/status` 改为 `peekCatalog()` peek-first 优先读缓存不阻塞，插件启动时触发后台预热；彻底移除 `hiddenModels` 手动隐藏名单，发现即显示；`dsh-agy-image-view` 预设改为仅本轮消息真实带图（`turnHasImages`）才换入，历史图不再把整轮锁进图片检查模式。
+10. **`dsh-owned` 默认 Agent + hook 门禁沙箱**：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`（AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费），改跑默认 Agent（1x 配额），工具边界改由 fail-closed 的 PreToolUse hook 门禁收紧——每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，只放行白名单工具调用，hook 自身错误与资产篡改一律拒绝而非放宽（`src/agy/hook-gate.ts`，新增 `AGY_HOOK_GATE_FAILED` 错误码）。
+11. **正文流 harness 标签与取消噪声清洗**（`src/provider/transform/sanitizer.ts`）：one-shot 与 persistent 两条流式路径的 text-delta 在输出前过增量清洗器，剥掉模型正文里漏出的 14 种 harness 内部标签与 `context canceled` / `The request was cancelled by the client.` 取消噪声，跨 delta 切分的标签与短语会跨片恢复，合法文本逐字保留。
 
 ---
 
