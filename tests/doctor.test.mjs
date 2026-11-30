@@ -295,6 +295,47 @@ test('doctor v3 reports effective DSH bridge capabilities without exposing works
   }
 })
 
+test('doctor detects AGY reasoning-effort suffixes from profile model id', async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), 'dsh-doctor-effort-'))
+  try {
+    const dshHome = join(tempDir, 'dsh-home')
+    const profileDir = join(dshHome, 'profiles', 'web')
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(join(profileDir, 'package.json'), JSON.stringify({
+      name: 'profile-web',
+      dependencies: { 'dsh-agy-cli': '0.5.0' },
+      dsh: { profile: { bundles: ['dsh-agy-cli'] } },
+    }, null, 2))
+
+    const diagnoseWithModel = async (model) => diagnoseProfile({
+      profileName: 'web',
+      dshHome,
+      dshBin: join(profileDir, 'mock-dsh.js'),
+      runCommand: async () => ({
+        exitCode: 0,
+        timedOut: false,
+        stderr: '',
+        stdout: `# == dsh-agy-cli\n  enabled: true\n  toolPolicy: dsh-owned\n  provider: agy\n  model: ${model}\n`,
+      }),
+    })
+
+    const withXhigh = await diagnoseWithModel('gemini-4-hydrogen-xhigh')
+    const suffixIssue = withXhigh.issues.find(issue => issue.code === 'DEPRECATED_MODEL_EFFORT_SUFFIX')
+    assert.ok(suffixIssue)
+    assert.match(suffixIssue.message, /AGY reasoning-effort suffix/)
+    assert.equal(withXhigh.effective.modelEffortSplit.suffixDetected, true)
+    assert.equal(withXhigh.effective.modelEffortSplit.baseModel, 'gemini-4-hydrogen')
+    assert.equal(withXhigh.repairSuggestions.some(value => value.includes('choose reasoningEffort via DSH')), true)
+
+    const withBeta = await diagnoseWithModel('gemini-4-hydrogen-beta')
+    assert.equal(withBeta.issues.some(issue => issue.code === 'DEPRECATED_MODEL_EFFORT_SUFFIX'), false)
+    assert.equal(withBeta.effective.modelEffortSplit.suffixDetected, false)
+    assert.equal(withBeta.effective.modelEffortSplit.baseModel, 'gemini-4-hydrogen-beta')
+  } finally {
+    await rm(tempDir, { recursive: true, force: true })
+  }
+})
+
 test('doctor v3 emits stable dump failure codes and read-only repair suggestions', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'dsh-doctor-dump-failure-'))
   try {

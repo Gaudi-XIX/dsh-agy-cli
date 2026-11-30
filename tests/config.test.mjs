@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Config, configuredModels, resolveModelCatalog, AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
+import { splitModelEffort } from '../lib/agy/effort.js'
 import {
   Config as ExportedConfig,
   BundleConfig as ExportedBundleConfig,
@@ -143,9 +144,11 @@ test('Config accepts optional purpose-specific route overrides', () => {
       agent: 'deepseek-proxy',
     },
   })
-  assert.throws(() => Config({
-    purposeRoutes: { compaction: { reasoningEffort: 'turbo' } },
-  }), error => error.name === 'ValidationError')
+  assert.equal(
+    Config({ purposeRoutes: { compaction: { reasoningEffort: 'turbo' } } })
+      .purposeRoutes.compaction.reasoningEffort,
+    'turbo',
+  )
 })
 
 test('Config accepts explicit Agent capability presets and workspace roots', () => {
@@ -240,7 +243,7 @@ test('Config accepts a multi-model catalog and preserves the legacy model fallba
   })
 
   assert.deepEqual(configuredModels(config), [
-    { id: 'gemini-flash', name: 'Flash', contextWindow: 1_000_000 },
+    { id: 'gemini-flash', name: 'Flash', contextWindow: 1_000_000, efforts: [] },
     { id: 'gemini-default' },
   ])
   assert.throws(() => Config({ models: [{ id: '  ' }] }), error => error.name === 'ValidationError')
@@ -348,4 +351,26 @@ test('resolveModelCatalog merges one catalog and exposes every model', () => {
     'gemini-3.8-flash',
     'gemini-3.1-pro',
   ])
+})
+
+test('splitModelEffort recognizes xhigh/max, thinking, and multi-suffix ids', () => {
+  assert.deepEqual(splitModelEffort('gemini-4-hydrogen-xhigh'), { base: 'gemini-4-hydrogen', effort: 'xhigh' })
+  assert.deepEqual(splitModelEffort('gemini-4-hydrogen-max'), { base: 'gemini-4-hydrogen', effort: 'max' })
+  assert.deepEqual(splitModelEffort('claude-opus-4-6-thinking'), { base: 'claude-opus-4-6-thinking' })
+  assert.deepEqual(splitModelEffort('GEMINI-4-HYDROGEN-XHIGH'), { base: 'GEMINI-4-HYDROGEN', effort: 'xhigh' })
+  assert.deepEqual(splitModelEffort('gemini-4-hydrogen-high-xhigh'), { base: 'gemini-4-hydrogen-high', effort: 'xhigh' })
+})
+
+test('resolveModelCatalog derives efforts from suffixes and keeps claude without an effort set', () => {
+  const { visible } = resolveModelCatalog([], [
+    { id: 'gemini-4-hydrogen-xhigh' },
+    { id: 'gemini-4-hydrogen-high' },
+    { id: 'claude-sonnet-4-6' },
+  ])
+  const gemini = visible.find(model => model.id === 'gemini-4-hydrogen')
+  assert.deepEqual(gemini.efforts.slice().sort(), ['high', 'xhigh'])
+  assert.equal(gemini.defaultEffort, 'high')
+  const claude = visible.find(model => model.id === 'claude-sonnet-4-6')
+  assert.deepEqual(claude.efforts, [])
+  assert.equal(claude.defaultEffort, undefined)
 })

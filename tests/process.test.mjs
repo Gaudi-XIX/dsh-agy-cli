@@ -143,10 +143,15 @@ test('buildAgyArgs rejects unapproved execution modes and empty directories', ()
   )
 })
 
-test('buildAgyArgs rejects a non-whitelisted reasoning effort', () => {
-  assert.throws(
-    () => buildAgyArgs({ prompt: 'a prompt', reasoningEffort: 'high; whoami' }),
-    /reasoning effort must be one of/,
+test('buildAgyArgs passes reasoning effort through without enum revalidation', () => {
+  assert.deepEqual(
+    buildAgyArgs({ prompt: 'a prompt', reasoningEffort: 'high; whoami' }),
+    [
+      '-p', '',
+      '--effort', 'high; whoami',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+    ],
   )
 })
 

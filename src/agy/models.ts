@@ -1,6 +1,6 @@
 import { resolveAgyExecutable, runProcess, type ProcessRequest, type ProcessResult } from './process.js'
 import type { ModelConfig } from '../provider/config.js'
-import { extractModelEffort, normalizeModelId } from '../provider/config.js'
+import { splitModelEffort } from './effort.js'
 import {
   MODEL_DISCOVERY_EMPTY_CODE,
   MODEL_DISCOVERY_FAILED_CODE,
@@ -101,49 +101,76 @@ function metadataValue<T extends keyof ModelConfig>(
   return fallback?.[key]
 }
 
-/** Merge explicit configuration first, then add AGY-discovered models. Normalizes base ids and dedupes. */
+function effortTokensOf(model: ModelConfig): string[] {
+  const tokens = (model.efforts ?? []).filter(effort => effort !== 'max')
+  const { effort } = splitModelEffort(model.id)
+  if (effort !== undefined && effort !== 'max' && !tokens.includes(effort)) tokens.push(effort)
+  return tokens
+}
+
+function collectEffortsByBase(models: readonly ModelConfig[]): Map<string, string[]> {
+  const result = new Map<string, string[]>()
+  for (const model of models) {
+    const { base } = splitModelEffort(model.id)
+    const key = base.toLowerCase()
+    const list = result.get(key) ?? []
+    for (const effort of effortTokensOf(model)) {
+      if (!list.includes(effort)) list.push(effort)
+    }
+    result.set(key, list)
+  }
+  return result
+}
+
+/** Merge explicit configuration first, then add AGY-discovered models. Normalizes base ids, dedupes and accumulates efforts. */
 export function mergeModelCatalog(
   configured: readonly ModelConfig[],
   discovered: readonly ModelConfig[],
 ): readonly ModelConfig[] {
-  const normalizedDiscovered = discovered.map(m => ({ ...m, id: normalizeModelId(m.id) }))
-  const discoveredById = new Map(normalizedDiscovered.map(model => [model.id.toLowerCase(), model]))
+  const discoveredByBase = new Map<string, ModelConfig>()
+  for (const model of discovered) {
+    const { base } = splitModelEffort(model.id)
+    const key = base.toLowerCase()
+    if (!discoveredByBase.has(key)) discoveredByBase.set(key, { ...model, id: base })
+  }
+  const configuredEfforts = collectEffortsByBase(configured)
+  const discoveredEfforts = collectEffortsByBase(discovered)
   const merged: ModelConfig[] = []
   const seen = new Set<string>()
 
   for (const configuredModel of configured) {
-    const baseId = normalizeModelId(configuredModel.id)
-    const key = baseId.toLowerCase()
+    const { base } = splitModelEffort(configuredModel.id)
+    const key = base.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    const discoveredModel = discoveredById.get(baseId.toLowerCase())
-    const model: ModelConfig = { id: baseId }
+    const discoveredModel = discoveredByBase.get(key)
+    const model: ModelConfig = { id: base }
     const name = metadataValue(configuredModel, discoveredModel, 'name')
     const description = metadataValue(configuredModel, discoveredModel, 'description')
     const contextWindow = metadataValue(configuredModel, discoveredModel, 'contextWindow')
     if (name !== undefined) model.name = name
     if (description !== undefined) model.description = description
     if (contextWindow !== undefined) model.contextWindow = contextWindow
+    const efforts = [...new Set([...(configuredEfforts.get(key) ?? []), ...(discoveredEfforts.get(key) ?? [])])]
+    if (efforts.length > 0) model.efforts = efforts
     merged.push(model)
   }
 
-  for (const discoveredModel of normalizedDiscovered) {
-    const key = discoveredModel.id.toLowerCase()
+  for (const [key, discoveredModel] of discoveredByBase) {
     if (seen.has(key)) continue
     seen.add(key)
-    merged.push({ ...discoveredModel })
+    const model: ModelConfig = { ...discoveredModel }
+    const efforts = discoveredEfforts.get(key) ?? []
+    if (efforts.length > 0) model.efforts = efforts
+    merged.push(model)
   }
   return merged
 }
 
-/** @deprecated Use normalizeModelId/extractModelEffort for effort-split handling. */
-export const MODEL_EFFORT_SUFFIX_RE = /-(?:low|medium|high)$/i
-
-/** Parse the tab-separated, non-interactive output of `agy models`. Normalizes -high/-medium/-low suffix to base id and dedupes base. */
+/** Parse the tab-separated, non-interactive output of `agy models`; dedupes base ids and accumulates AGY-declared efforts. */
 export function parseAgyModels(output: string): ModelConfig[] {
   const models: ModelConfig[] = []
   const seen = new Set<string>()
-  const baseSeen = new Set<string>()
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (line.length === 0) continue
@@ -151,8 +178,7 @@ export function parseAgyModels(output: string): ModelConfig[] {
     const id = fields.shift()?.trim() ?? ''
     const display = fields.join(' ').trim()
     if (!MODEL_ID_PATTERN.test(id) || seen.has(id)) continue
-    const baseId = normalizeModelId(id)
-    if (baseSeen.has(baseId.toLowerCase())) continue
+    const { base: baseId, effort } = splitModelEffort(id)
     // Header rows: "ID\tDisplay Name" and any case/column-naming variant of it
     // must not become a phantom catalog entry. A real model id carries a dot
     // or a digit-bearing version segment; a header word like MODEL does not.
@@ -161,14 +187,23 @@ export function parseAgyModels(output: string): ModelConfig[] {
     if (headerRow) continue
     if (display.length > MAX_MODEL_DISPLAY_LENGTH || /[\u0000-\u001f\u007f]/.test(display)) continue
     seen.add(id)
-    baseSeen.add(baseId.toLowerCase())
+    const existing = models.find(model => model.id.toLowerCase() === baseId.toLowerCase())
+    if (existing !== undefined) {
+      if (effort !== undefined && effort !== 'max') {
+        const efforts = existing.efforts === undefined ? [] : [...existing.efforts]
+        if (!efforts.includes(effort)) efforts.push(effort)
+        existing.efforts = efforts
+      }
+      continue
+    }
     // Preserve display but normalize id to base for DSH reasoningEffort split
     // Handle displays like "Gemini 3.1 Pro (High)" or "Gemini 3.7 Flash - High"
     const strippedDisplay = display
-      .replace(/\s*[\(\[]\s*(?:low|medium|high)\s*[\)\]]\s*$/i, '')
-      .replace(/(?:\s+|-)(?:low|medium|high)\s*$/i, '')
+      .replace(/\s*[\(\[]\s*(?:low|medium|high|xhigh|max)\s*[\)\]]\s*$/i, '')
+      .replace(/(?:\s+|-)(?:low|medium|high|xhigh|max)\s*$/i, '')
       .trim()
     const normalized: ModelConfig = display.length === 0 ? { id: baseId } : { id: baseId, name: strippedDisplay.length === 0 ? baseId : strippedDisplay }
+    if (effort !== undefined && effort !== 'max') normalized.efforts = [effort]
     models.push(normalized)
   }
   return models

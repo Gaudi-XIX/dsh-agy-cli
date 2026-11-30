@@ -936,10 +936,10 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           catalogError = error instanceof Error ? error.message : String(error)
         }
       }
-      const { visible } = resolveModelCatalog(configured, discoveredModels)
+      const { visible } = resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort)
 
       const defaultModel = overrides.defaultModel ?? (activeConfig.model ? normalizeModelId(activeConfig.model) : 'gemini-3.8-flash')
-      const defaultEffort = overrides.defaultEffort ?? 'high'
+      const defaultEffort = overrides.defaultEffort ?? visible.find(model => model.id === defaultModel)?.defaultEffort ?? ''
 
       const identity = await readIdentityFromKeyring()
       const accountAlias = identity.email
@@ -1077,7 +1077,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           catalogError = error instanceof Error ? error.message : String(error)
         }
       }
-      const { visible } = resolveModelCatalog(configured, discoveredModels)
+      const { visible } = resolveModelCatalog(configured, discoveredModels, readAgyRuntimeOverrides()?.defaultEffort)
       const identity = await readIdentityFromKeyring()
       const accountAlias = identity.email
         ? `${identity.name ? `${identity.name} ` : ''}(${identity.email})`

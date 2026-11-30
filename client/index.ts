@@ -88,7 +88,7 @@ interface StatusPayload {
 		code?: string;
 	};
 	catalog?: { source: string; count: number; lastError: string | null; stale?: boolean; warningCode?: string };
-	catalogModels?: ReadonlyArray<{ id: string; name: string }>;
+	catalogModels?: ReadonlyArray<{ id: string; name: string; efforts?: readonly string[]; defaultEffort?: string }>;
 	bindings?: number;
 	lastRun?: { ok: boolean; code: string; durationMs: number; model: string } | null;
 }
@@ -871,6 +871,15 @@ export function apply(ctx: ClientContext): void {
 		// and StrictMode's double render. See `/plugins/agy-cli/diagnose`.
 		reportCardDispatch(props);
 		const t = useAgyTranslation();
+		const effortLabel = (id: string): string => {
+			const key = `effort.${id}` as AgyLocaleKey;
+			try {
+				const label = t(key);
+				return label === key ? id : label;
+			} catch {
+				return id;
+			}
+		};
 		const { status, loading, refresh } = useAgyStatus();
 		const [loadingAction, setLoadingAction] = useState<string | null>(null);
 		const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -1305,6 +1314,8 @@ export function apply(ctx: ClientContext): void {
 				: null,
 			catalogModels.map((m) => h('option', { key: m.id, value: m.id }, m.name)),
 		]);
+		const selectedModel = catalogModels.find((m) => m.id === defaultModelId);
+		const effortIds = [...new Set(selectedModel?.efforts ?? [])];
 		const effortSelect = h('select', {
 			className: 'agy-select',
 			value: defaultEffortId,
@@ -1312,9 +1323,10 @@ export function apply(ctx: ClientContext): void {
 			onChange: (event: any) => void setCfg('defaultEffort', String(event?.target?.value ?? '')),
 		}, [
 			h('option', { key: 'auto', value: '' }, t('effort.auto')),
-			h('option', { key: 'low', value: 'low' }, t('effort.low')),
-			h('option', { key: 'medium', value: 'medium' }, t('effort.medium')),
-			h('option', { key: 'high', value: 'high' }, t('effort.high')),
+			defaultEffortId !== '' && !effortIds.includes(defaultEffortId)
+				? h('option', { key: '__current_effort', value: defaultEffortId }, defaultEffortId)
+				: null,
+			...effortIds.map((id) => h('option', { key: id, value: id }, effortLabel(id))),
 		]);
 		const visibilityList = catalogModels.length === 0
 			? h('span', { style: S.muted }, t('models.empty'))

@@ -11,7 +11,7 @@ import { encodeAgyUserMessage } from './stream-protocol.js'
 import { AgyStreamParser } from './parser.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
 import { buildAgyChildEnv } from './child-env.js'
-import { isAgyReasoningEffort, type AgyReasoningEffort } from './process.js'
+import { type AgyReasoningEffort } from './process.js'
 
 export type PersistentTransportErrorCode =
   | 'ABORTED'
@@ -218,9 +218,6 @@ function byteLength(value: string): number {
  * the argv comes from the transport options.
  */
 function routeArgs(input: PersistentTransportRequest): string[] {
-  if (input.reasoningEffort !== undefined && !isAgyReasoningEffort(input.reasoningEffort)) {
-    throw new TypeError('Persistent AGY reasoning effort must be one of: low, medium, high')
-  }
   return [
     ...(input.agent === undefined ? [] : ['--agent', input.agent]),
     ...(input.model === undefined ? [] : ['--model', input.model]),

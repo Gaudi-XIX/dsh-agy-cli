@@ -44,15 +44,13 @@ export const WATCHDOG_GRACEFUL_MS = 3_000
  * and a wall-clock kill are distinguishable in telemetry without changing the
  * DSH-facing code (`TIMEOUT` either way). */
 
-export const AGY_REASONING_EFFORTS = ['low', 'medium', 'high'] as const
-export type AgyReasoningEffort = typeof AGY_REASONING_EFFORTS[number]
+export type AgyReasoningEffort = string
 
 export const AGY_EXECUTION_MODES = ['plan', 'accept-edits'] as const
 export type AgyExecutionMode = typeof AGY_EXECUTION_MODES[number]
 
 export function isAgyReasoningEffort(value: unknown): value is AgyReasoningEffort {
-  return typeof value === 'string'
-    && (AGY_REASONING_EFFORTS as readonly string[]).includes(value)
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 export function isAgyExecutionMode(value: unknown): value is AgyExecutionMode {
@@ -331,9 +329,6 @@ export function buildAgyArgs(
     | 'jsonSchemaPath'
   >,
 ): string[] {
-  if (request.reasoningEffort !== undefined && !isAgyReasoningEffort(request.reasoningEffort)) {
-    throw new TypeError('AGY reasoning effort must be one of: low, medium, high')
-  }
   if (request.mode !== undefined && !isAgyExecutionMode(request.mode)) {
     throw new TypeError('AGY execution mode must be one of: plan, accept-edits')
   }

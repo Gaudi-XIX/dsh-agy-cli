@@ -130,6 +130,9 @@ test('web router: GET /plugins/agy-cli/status returns valid payload for GUI', as
   assert.equal(resp.json.enabled, true)
   assert.equal(resp.json.permissionMode, 'dsh-owned')
   assert.ok(Array.isArray(resp.json.catalogModels))
+  const flash = resp.json.catalogModels.find(model => model.id === 'gemini-3.8-flash')
+  assert.ok(Array.isArray(flash?.efforts))
+  assert.equal(flash?.defaultEffort, undefined)
   // Negative guard: the payload carries no hide list any more.
   assert.equal('hiddenModels' in resp.json, false)
   assert.ok(resp.json.pool?.accounts?.length > 0)
@@ -241,7 +244,11 @@ test('web router: status exposes the real discovery source and newly discovered 
       durationMs: 1,
     }),
   })
-  const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' }, discovery)
+  const dispose = setupWebRoutes(ctx, {
+    enabled: true,
+    model: 'gemini-3.8-flash',
+    models: [{ id: 'gemini-3.8-flash-high' }],
+  }, discovery)
   const route = ws.routes.get('/plugins/agy-cli/status')
   assert.ok(route)
   const resp = fakeResponse()
@@ -259,6 +266,12 @@ test('web router: status exposes the real discovery source and newly discovered 
   for (const id of ['claude-sonnet-4-6', 'claude-opus-4-6-thinking', 'gpt-oss-120b']) {
     assert.ok(ids.includes(id), id + ' must reach the catalog without code or YAML edits')
   }
+  const flashed = resp.json.catalogModels.find(m => m.id === 'gemini-3.8-flash')
+  assert.deepEqual(flashed?.efforts, ['high'])
+  assert.equal(flashed?.defaultEffort, 'high')
+  const claude = resp.json.catalogModels.find(m => m.id === 'claude-sonnet-4-6')
+  assert.deepEqual(claude?.efforts, [])
+  assert.equal(claude?.defaultEffort, undefined)
   dispose()
 })
 

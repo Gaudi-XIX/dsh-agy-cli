@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { splitModelEffort } from './agy/effort.js'
 import { redactText } from './agy/redact.js'
 import {
   getAgentPreset,
@@ -512,8 +513,9 @@ function effectiveFromDump(
   const rawVisible = valueOf(values, 'visibleModels')
   const visibleCount = rawVisible === null ? null : (() => { try { const v = JSON.parse(rawVisible); return Array.isArray(v) ? v.length : null } catch { return rawVisible.length > 0 ? 1 : 0 } })()
   const rawModel = valueOf(values, 'model')
-  const suffixDetected = rawModel !== null && /-(?:low|medium|high)$/i.test(rawModel)
-  const baseModel = rawModel !== null ? rawModel.replace(/-(?:low|medium|high)$/i, '') : null
+  const effortSplit = rawModel === null ? null : splitModelEffort(rawModel)
+  const suffixDetected = effortSplit?.effort !== undefined
+  const baseModel = effortSplit?.base ?? null
   const configuredAgent = valueOf(values, 'agent')
   return {
     dumpStatus,
@@ -905,9 +907,9 @@ export async function diagnoseProfile(
               issues.push({
                 component: 'profile',
                 code: 'DEPRECATED_MODEL_EFFORT_SUFFIX',
-                message: `Model id "${effective.model}" contains -low/-medium/-high suffix; use base model "${effective.modelEffortSplit.baseModel}" and select reasoningEffort separately`,
+                message: `Model id "${effective.model}" contains an AGY reasoning-effort suffix; use base model "${effective.modelEffortSplit.baseModel}" and select reasoningEffort separately`,
               })
-              addSuggestion('Set model to ' + effective.modelEffortSplit.baseModel + ' and choose reasoningEffort low/medium/high via DSH')
+              addSuggestion('Set model to ' + effective.modelEffortSplit.baseModel + ' and choose reasoningEffort via DSH')
             }
             if (effective.agentCapability.writeTools === true
               && effective.workspaceRootStatus !== 'configured'

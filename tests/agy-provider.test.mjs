@@ -189,9 +189,12 @@ test('AgyAdapter maps AGY text deltas, final response, usage, and finish', async
   assert.equal(captured[0].model, 'gemini-test')
 })
 
-test('AgyAdapter exposes and forwards the supported reasoning efforts', async () => {
+test('AgyAdapter exposes AGY-declared efforts and forwards host values verbatim', async () => {
   const captured = []
-  const adapter = new AgyAdapter({ model: 'gemini-test' }, {
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
+  }, {
     runAgyProcess: fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'reasoned' } },
     ], captured),
@@ -200,27 +203,17 @@ test('AgyAdapter exposes and forwards the supported reasoning efforts', async ()
   const resolved = await adapter.resolveModel('agy-test', 'gemini-test')
   assert.deepEqual(resolved.reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
   assert.deepEqual(resolved.reasoning?.efforts.map(effort => effort.description), [undefined, undefined, undefined])
-  // gemini-* declares the same default the stream route applies, so the host materializes
-  // 'high' and the UI stops falling back to efforts[0]='low'. (The 30s override TTL may
-  // surface a user-picked panel default from ~/.dsh/agy-link/runtime-overrides.json here;
-  // the built-in floor stays 'high' when the file is absent.)
   assert.equal(resolved.reasoning?.defaultEffort, 'high')
 
   const claudeResolved = await adapter.resolveModel('agy-test', 'claude-sonnet-test')
-  assert.deepEqual(claudeResolved.reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
-  // claude-* never receives --effort, so it must not advertise a default either.
-  assert.equal(claudeResolved.reasoning?.defaultEffort, undefined)
+  assert.equal(claudeResolved.reasoning, undefined)
 
   for await (const _chunk of adapter.stream({ ...request, reasoningEffort: 'high' })) {}
   assert.equal(captured[0]?.reasoningEffort, 'high')
 
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({ ...request, reasoningEffort: 'turbo' })) {}
-    },
-    error => error.code === 'UNSUPPORTED_REASONING_EFFORT',
-  )
-  assert.equal(captured.length, 1)
+  for await (const _chunk of adapter.stream({ ...request, reasoningEffort: 'turbo' })) {}
+  assert.equal(captured[1]?.reasoningEffort, 'turbo')
+  assert.equal(captured.length, 2)
 })
 
 test('AgyAdapter falls back to the panel default effort when nothing else chose one', async () => {
@@ -246,7 +239,10 @@ test('AgyAdapter falls back to the panel default effort when nothing else chose 
   originalCache.value = undefined
   try {
     const captured = []
-    const adapter = new AgyAdapter({ model: 'gemini-test' }, {
+    const adapter = new AgyAdapter({
+      model: 'gemini-test',
+      models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
+    }, {
       runAgyProcess: fakeRunner([
         { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
       ], captured),
@@ -263,7 +259,10 @@ test('AgyAdapter falls back to the panel default effort when nothing else chose 
     originalCache.at = 0
     originalCache.value = undefined
     const captured2 = []
-    const adapter2 = new AgyAdapter({ model: 'gemini-test' }, {
+    const adapter2 = new AgyAdapter({
+      model: 'gemini-test',
+      models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
+    }, {
       runAgyProcess: fakeRunner([
         { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
       ], captured2),
@@ -282,6 +281,7 @@ test('AgyAdapter applies purpose routes only to matching auxiliary calls', async
   const captured = []
   const adapter = new AgyAdapter({
     model: 'gemini-default',
+    models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
     agent: 'deepseek-proxy',
     purposeRoutes: {
       compaction: {
@@ -665,11 +665,14 @@ test('experimental image bridge isolates an unverified custom Agent behind the b
   assert.equal(captured[0]?.disableSlashCommands, true)
 })
 
-test('official DSH runtime validates reasoning effort before AGY spawn', async () => {
+test('official DSH runtime validates against model-advertised efforts before AGY spawn', async () => {
   const root = new Context()
   const captured = []
   await root.plugin(LlmRuntime)
-  root.llm.registerAdapter(['agy-reasoning-runtime'], new AgyAdapter({ model: 'gemini-test' }, {
+  root.llm.registerAdapter(['agy-reasoning-runtime'], new AgyAdapter({
+    model: 'gemini-test',
+    models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
+  }, {
     runAgyProcess: fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'reasoned' } },
     ], captured),

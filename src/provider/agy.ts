@@ -89,13 +89,14 @@ import {
   type AgyJsonEvent,
 } from '../agy/parser.js'
 import { resolveAgyExecutable } from '../agy/process.js'
+import { splitModelEffort } from '../agy/effort.js'
 import { createOutputSanitizer } from './transform/sanitizer.js'
 import {
   AGY_RETRYABLE_CODES,
   configuredModels,
   DEFAULT_AGENT,
   DEFAULT_MODEL,
-  extractModelEffort,
+  deriveDefaultEffort,
   normalizeModelId,
   resolveModelCatalog,
   type AgyRetryableCode,
@@ -112,7 +113,6 @@ import {
   AGY_INTERNAL_TOOL_EVENT_CODE,
   DSH_CONTEXT_UNAVAILABLE_CODE,
   PERMISSION_REQUIRED_CODE,
-  UNSUPPORTED_REASONING_EFFORT_CODE,
   UNSUPPORTED_TOOLS_CODE,
 } from './error-codes.js'
 import { SessionRegistry, type SessionFingerprint, type SessionRecord } from '../session/store.js'
@@ -685,21 +685,6 @@ function resolveAgyAgentRuntime(config: Config, toolPolicy: ToolPolicy): AgyAgen
   }
 }
 
-const AGY_REASONING_METADATA = [
-  {
-    id: 'low' as ReasoningEffortId,
-    name: 'Low',
-  },
-  {
-    id: 'medium' as ReasoningEffortId,
-    name: 'Medium',
-  },
-  {
-    id: 'high' as ReasoningEffortId,
-    name: 'High',
-  },
-] as const
-
 function abortError(): LlmError {
   return new LlmError('AGY request aborted by caller', 'ABORTED')
 }
@@ -1099,11 +1084,7 @@ function setDshTelemetrySnapshot(
 
 function normalizeReasoningEffort(value: unknown): AgyReasoningEffort | undefined {
   if (value === undefined) return undefined
-  if (isAgyReasoningEffort(value)) return value
-  throw new LlmError(
-    'AGY supports reasoning efforts: low, medium, high',
-    UNSUPPORTED_REASONING_EFFORT_CODE,
-  )
+  return isAgyReasoningEffort(value) ? value : undefined
 }
 
 // The panel's "default thinking strength" control writes ~/.dsh/agy-cli/
@@ -1292,9 +1273,10 @@ export class AgyAdapter extends LlmAdapter {
 
   constructor(config: Config = {}, dependencies: AgyAdapterDependencies = {}) {
     super()
-    // Normalize default model to base (strip -high/-medium/-low) for effort split
+    // Normalize the default model id; configured catalog entries keep their
+    // original ids so resolveModelCatalog can derive their effort sets.
     this.model = normalizeModelId(config.model ?? DEFAULT_MODEL)
-    this.models = configuredModels(config).map(m => ({ ...m, id: normalizeModelId(m.id) }))
+    this.models = configuredModels(config)
     this.toolPolicy = config.toolPolicy === 'agy-owned'
       ? 'agy-owned'
       : config.toolPolicy === 'dsh-owned' ? 'dsh-owned' : 'reject'
@@ -1405,7 +1387,7 @@ export class AgyAdapter extends LlmAdapter {
         }
     this.resolveAttachmentStore = dependencies.resolveAttachmentStore
       ?? (() => dependencies.attachmentStore)
-    this.currentModels = this.models
+    this.currentModels = resolveModelCatalog(this.models, [], readDefaultEffortOverride()).visible
     this.discovery = config.modelDiscovery === 'off'
       ? undefined
       : new AgyModelDiscovery({
@@ -1617,20 +1599,9 @@ export class AgyAdapter extends LlmAdapter {
     _signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     const baseId = normalizeModelId(model)
-    const suffixEffort = extractModelEffort(model)
-    // Log deprecation if suffix used (telemetry handled by caller via model id)
     const configured = this.currentModels.find(entry => entry.id.toLowerCase() === baseId.toLowerCase()) ?? this.currentModels.find(entry => entry.id === model)
-    void suffixEffort // suffix implies effort, handled in stream route; resolve keeps base id for UI consistency
-    // "Default thinking strength" is a user setting: the panel control writes it to
-    // ~/.dsh/agy-cli/runtime-overrides.json (single source of truth), and the
-    // generation path reads it here. It is only a last-resort fallback — a
-    // purpose route, the host's requested effort, or a model-id suffix all win.
-    // Re-read per call with a 30s TTL (the panel can change it without a restart);
-    // absent/invalid file falls back to 'high', the built-in gemini default.
-    const overrideEffort = readDefaultEffortOverride()
-    const defaultEffort: ReasoningEffortId | undefined = baseId.toLowerCase().startsWith('gemini-')
-      ? (overrideEffort ?? 'high') as ReasoningEffortId
-      : undefined
+    const efforts = configured?.efforts ?? []
+    const defaultEffort = deriveDefaultEffort(efforts, readDefaultEffortOverride())
     const inputModalities = this.imageInput === 'experimental'
       ? ['text', 'image'] as const
       : ['text'] as const
@@ -1642,10 +1613,14 @@ export class AgyAdapter extends LlmAdapter {
       ...(configured?.contextWindow === undefined
         ? {}
         : { context: { contextWindow: configured.contextWindow } }),
-      reasoning: {
-        efforts: AGY_REASONING_METADATA,
-        ...(defaultEffort === undefined ? {} : { defaultEffort }),
-      },
+      ...(efforts.length === 0
+        ? {}
+        : {
+          reasoning: {
+            efforts: efforts.map(id => ({ id: id as ReasoningEffortId, name: id })),
+            ...(defaultEffort === undefined ? {} : { defaultEffort: defaultEffort as ReasoningEffortId }),
+          },
+        }),
     })
   }
 
@@ -2018,14 +1993,14 @@ export class AgyAdapter extends LlmAdapter {
     // No manual hide list exists any more: the catalog is whatever the merge of
     // configured + discovered yields, so a new discovered id is usable at once.
     if (this.discovery === undefined) {
-      const { visible } = resolveModelCatalog(this.models, [])
+      const { visible } = resolveModelCatalog(this.models, [], readDefaultEffortOverride())
       this.currentModels = visible
       this.modelDiscoveryResult = undefined
       return this.currentModels
     }
     const result = await this.discovery.discover(this.models)
     // result.models already normalized to base via mergeModelCatalog
-    const { visible } = resolveModelCatalog(this.models, result.models)
+    const { visible } = resolveModelCatalog(this.models, result.models, readDefaultEffortOverride())
     this.currentModels = visible
     this.modelDiscoveryResult = { ...result, models: visible }
     return this.currentModels
@@ -2058,20 +2033,11 @@ export class AgyAdapter extends LlmAdapter {
     const purposeRoute = purposeRouteFor(options.purpose, this.purposeRoutes)
     const requestedReasoningEffort = normalizeReasoningEffort(options.reasoningEffort)
     const purposeReasoningEffort = normalizeReasoningEffort(purposeRoute?.reasoningEffort)
-    // Normalize model id and extract effort suffix for backward compat (e.g. gemini-3.7-flash-high)
     const rawModel = purposeRoute?.model ?? (options.model || this.model)
-    const baseModel = normalizeModelId(rawModel)
-    const suffixEffort = extractModelEffort(rawModel)
-    // AGY 1.1.17+ requires --effort for gemini-* flash/pro models (low/high/medium variants), but claude-* does NOT support --effort.
-    // When nothing higher in the chain chose an effort, the last-resort default is the
-    // user's panel setting (runtime overrides file) if present, else the built-in 'high'
-    // for gemini-* to avoid AGY_REQUEST "requires --effort".
-    const defaultEffortForModel = baseModel.toLowerCase().startsWith('gemini-')
-      ? (readDefaultEffortOverride() ?? 'high') as AgyReasoningEffort
-      : undefined
-    let effectiveEffort: AgyReasoningEffort | undefined = purposeReasoningEffort ?? requestedReasoningEffort ?? suffixEffort ?? defaultEffortForModel
-    // Claude models in AGY 1.1.17 report "is not supported for model" when --effort is sent; suppress for claude-*
-    if (baseModel.toLowerCase().startsWith('claude-')) effectiveEffort = undefined
+    const { base: baseModel, effort: suffixEffort } = splitModelEffort(rawModel)
+    const catalogEntry = this.currentModels.find(entry => entry.id.toLowerCase() === baseModel.toLowerCase())
+    const defaultEffortForModel = deriveDefaultEffort(catalogEntry?.efforts ?? [], readDefaultEffortOverride())
+    const effectiveEffort = purposeReasoningEffort ?? requestedReasoningEffort ?? suffixEffort ?? defaultEffortForModel
     const route: EffectiveAgyRoute = {
       model: baseModel,
       agent: purposeRoute?.agent ?? this.agent,

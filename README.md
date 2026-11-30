@@ -169,7 +169,7 @@ npm run quota
 | 配置项 | 类型 / 可选值 | 默认值（Bundle） | 说明 |
 |---|---|---|---|
 | `enabled` | `boolean` | `true`（库默认 `false`） | 是否启用 AGY Provider。 |
-| `model` | `string` | `'gemini-3.1-pro'` | 默认基础模型 ID（不带 `-low`/`-medium`/`-high` 后缀）。 |
+| `model` | `string` | `'gemini-3.1-pro'` | 默认基础模型 ID（不带 `-low`/`-medium`/`-high`/`-xhigh`/`-max` 等强度后缀；可选强度由 AGY 目录决定）。 |
 | `modelDiscovery` | `'auto' \| 'off'` | `'auto'` | 是否通过 `agy models` 自动发现可用模型；`off` 仅用静态配置。 |
 | `modelDiscoveryTtlMs` | `number`（1000 ~ 3600000） | `300000`（5 分钟） | 模型发现结果内存缓存有效期（毫秒）。 |
 | `modelDiscoveryTimeoutMs` | `number`（100 ~ 30000） | `10000`（10 秒） | 单次 `agy models` 发现超时上限；刷新额度时以 `{ force: true }` 直接受此项约束。 |
@@ -236,7 +236,7 @@ npm run agy:pin # 校验本机 agy 版本：一致 exit 0 / 漂移 exit 1 / 读�
 | 项目 | 现行状态 |
 |---|---|
 | 模型发现 | 运行时由 `agy models` 动态发现（`src/agy/models.ts`），无隐藏屏蔽名单，发现即显示 |
-| 推理强度 | `gemini-*` 模型支持透传 `--effort`（low / medium / high）；`claude-*` 自动跳过该参数（`src/provider/agy.ts`） |
+| 推理强度 | 强度集合由 `agy models` 动态发现，按模型透传 `--effort`；模型没有强度集时不传该参数（`src/provider/agy.ts`） |
 | 运行平台 | 仅 Windows：依赖 Windows Credential Manager、`taskkill /T` 及无窗口启动器 |
 | 账号凭据 | 复用本机已登录官方 AGY CLI 账号配额，无需额外 API Key |
 | 开源协议 | MIT（保留原作者版权声明与完整 Git 提交历史） |

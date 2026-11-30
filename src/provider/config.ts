@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_HISTORICAL_TOOL_RESULT_BYTES,
   DEFAULT_MAX_SINGLE_TOOL_RESULT_BYTES,
 } from './prompt-budget.js'
+import { splitModelEffort } from '../agy/effort.js'
 
 export interface Config {
   /** Keep the bundle inert until explicitly enabled. */
@@ -198,7 +199,7 @@ export interface AgyRetryPolicyConfig {
   retryableCodes?: AgyRetryableCode[]
 }
 
-export type AgyReasoningEffortConfig = 'low' | 'medium' | 'high'
+export type AgyReasoningEffortConfig = string
 
 export interface PurposeRouteConfig {
   /** Optional model override for this auxiliary call purpose. */
@@ -223,6 +224,8 @@ export interface ModelConfig {
   description?: string
   /** Optional provider-declared combined context capacity. */
   contextWindow?: number
+  /** Efforts AGY actually declares for this base id; derived, never user-authored. */
+  efforts?: readonly string[]
 }
 
 export const DEFAULT_MODEL = 'gemini-3.1-pro'
@@ -248,6 +251,7 @@ const ModelConfig = z.object({
   // Kept for YAML/API compatibility; the selector intentionally does not render it.
   description: z.string().hidden(),
   contextWindow: z.natural().min(1).max(10_000_000),
+  efforts: z.array(z.string()),
 }) as unknown as z<ModelConfig>
 
 const RetryPolicyConfig = z.object({
@@ -262,7 +266,7 @@ const RetryPolicyConfig = z.object({
 const PurposeRoute = z.object({
   model: z.string().pattern(/^\S(?:.*\S)?$/),
   agent: z.string().pattern(/^\S(?:.*\S)?$/),
-  reasoningEffort: z.union(['low', 'medium', 'high'] as const),
+  reasoningEffort: z.string().min(1).max(64),
 }) as unknown as z<PurposeRouteConfig>
 
 const PurposeRoutes = z.object({
@@ -346,7 +350,7 @@ export function createConfigSchema(defaults: {
     'zh-CN': {
       enabled: { $description: '是否启用 AGY 提供方' },
       provider: { $description: '提供方路由 ID（固定为 agy）' },
-      model: { $description: '默认模型 ID（基础名称，不含 -high/-medium/-low 后缀，推理强度另选）' },
+      model: { $description: '默认模型 ID（基础名称，不含 -high/-xhigh 等强度后缀，推理强度另选）' },
       models: { $description: '显式模型目录；条目为基础 ID，可覆盖名称与上下文窗口' },
       modelDiscovery: { $description: '是否通过 agy models 自动发现模型' },
       modelDiscoveryTtlMs: { $description: '模型发现缓存时间（毫秒）' },
@@ -488,38 +492,67 @@ export function readConfigFlag(value: unknown): boolean {
   return false
 }
 
-/** Normalize a possibly suffixed model id to its base (strip -low/-medium/-high). */
+/** Normalize a possibly suffixed model id to its base (AGY effort tokens only). */
 export function normalizeModelId(id: string): string {
-  return id.replace(/-(?:low|medium|high)$/i, '')
+  return splitModelEffort(id).base
 }
 
 /** Extract effort suffix from a model id, if present. */
-export function extractModelEffort(id: string): 'low' | 'medium' | 'high' | undefined {
-  const m = /-(low|medium|high)$/i.exec(id)
-  if (!m || !m[1]) return undefined
-  return m[1].toLowerCase() as 'low' | 'medium' | 'high'
+export function extractModelEffort(id: string): string | undefined {
+  return splitModelEffort(id).effort
+}
+
+export interface ModelCatalogEntry extends ModelConfig {
+  efforts: string[]
+  defaultEffort?: string
+}
+
+export function deriveDefaultEffort(
+  efforts: readonly string[],
+  overrideEffort?: string,
+): string | undefined {
+  if (overrideEffort !== undefined && efforts.includes(overrideEffort)) return overrideEffort
+  if (efforts.includes('high')) return 'high'
+  return efforts.length === 1 ? efforts[0] : undefined
+}
+
+function effortTokensOf(model: ModelConfig): string[] {
+  const tokens = (model.efforts ?? []).filter(effort => effort !== 'max')
+  const { effort } = splitModelEffort(model.id)
+  if (effort !== undefined && effort !== 'max' && !tokens.includes(effort)) tokens.push(effort)
+  return tokens
 }
 
 /**
  * Single source of truth for the model catalog. Pure: merges configured and
- * discovered models, normalizes base ids and dedupes. Everything the merge
- * yields is visible — there is no manual hide list, so whatever AGY reports
- * reaches the panel. The panel, the model dropdown and generation all call
- * this, so a new discovered base id reaches every consumer without a code or
- * YAML edit. No I/O and no Config schema reads.
+ * discovered models, normalizes base ids and dedupes. Every base accumulates
+ * the efforts AGY actually advertised for it; `max` is a passthrough token
+ * only and never enters a derived set. Everything the merge yields is visible
+ * — there is no manual hide list, so whatever AGY reports reaches the panel.
  */
 export function resolveModelCatalog(
   configured: readonly ModelConfig[],
   discovered: readonly ModelConfig[],
-): { visible: readonly ModelConfig[] } {
-  const visible: ModelConfig[] = []
-  const seen = new Set<string>()
+  overrideEffort?: string,
+): { visible: readonly ModelCatalogEntry[] } {
+  const visible: ModelCatalogEntry[] = []
+  const byBase = new Map<string, ModelCatalogEntry>()
   for (const model of [...configured, ...discovered]) {
-    const baseId = normalizeModelId(model.id)
-    const key = baseId.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    visible.push({ ...model, id: baseId })
+    const { base } = splitModelEffort(model.id)
+    const key = base.toLowerCase()
+    let entry = byBase.get(key)
+    if (entry === undefined) {
+      entry = { ...model, id: base, efforts: [] }
+      byBase.set(key, entry)
+      visible.push(entry)
+    }
+    for (const effort of effortTokensOf(model)) {
+      if (!entry.efforts.includes(effort)) entry.efforts.push(effort)
+    }
+  }
+  for (const entry of visible) {
+    const defaultEffort = deriveDefaultEffort(entry.efforts, overrideEffort)
+    if (defaultEffort !== undefined) entry.defaultEffort = defaultEffort
   }
   return { visible }
 }
