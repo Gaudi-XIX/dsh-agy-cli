@@ -558,6 +558,51 @@ test('experimental image bridge narrowly permits staged view_file events with DS
   assert.equal(existsSync(stagedPath), false)
 })
 
+test('experimental image bridge rejects non-view_file built-in tool events that hit a staged image path', async () => {
+  const attachment = {
+    attachmentId: 'attachment-tool-run-command',
+    mediaType: 'image/png',
+    bytes: 4,
+    width: 1,
+    height: 1,
+  }
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'dsh-owned',
+    imageInput: 'experimental',
+  }, {
+    dshContext: trustedDshContext(),
+    attachmentStore: {
+      readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
+    },
+    runAgyProcess: async requestValue => {
+      const stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
+      requestValue.onStdoutLine?.(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          step_type: 'tool',
+          tool_name: 'run_command',
+          state: 'ACTIVE',
+          tool_input: { AbsolutePath: stagedPath },
+        },
+      }))
+      return result()
+    },
+  })
+
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of adapter.stream({
+        ...request,
+        sessionId: 'session-1',
+        tools: [readFileTool],
+        messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
+      })) {}
+    },
+    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
+  )
+})
+
 test('an image-bearing turn builds CLI argv without --agent', async () => {
   const captured = []
   const attachment = {
