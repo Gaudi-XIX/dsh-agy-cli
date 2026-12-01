@@ -283,14 +283,21 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     return inactive(`AGY mcp_config.json update failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
+  let disposed = false
   return {
-    active: true,
-    inactiveReason: undefined,
+    get active() {
+      return !disposed
+    },
+    get inactiveReason() {
+      return disposed ? 'bridge disposed' : undefined
+    },
     endpoint,
     identity,
     url: endpoint.url,
     setSession: handle => endpoint.setSession(handle),
     dispose: async () => {
+      if (disposed) return
+      disposed = true
       sessionMountedTools.clear()
       endpoint.dispose()
       await unregisterAgyMcpServer({

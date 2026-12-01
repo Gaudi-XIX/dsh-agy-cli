@@ -409,6 +409,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       })
       return () => {
         cancelled = true
+        toolBridge = undefined
         releaseDshMcpBridge(ctx.root, bridgeKey)
       }
     })
