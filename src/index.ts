@@ -98,6 +98,7 @@ export {
   IMAGE_MEDIA_TYPES,
   prepareAgyPrompts,
 } from './provider/image-bridge.js'
+import { createToolActivityGate } from './agy/idle-gate.js'
 import {
   acquireDshMcpBridge,
   dshMcpBridgeKey,
@@ -326,6 +327,10 @@ export function apply(ctx: Context, config: ConfigType): void {
   // again when this fiber unloads.
   let toolBridge: DshMcpBridge | undefined
   let toolBridgeError: string | undefined
+  // One gate per plugin instance: the bridge reports host tool activity under
+  // the MCP session handle, the adapter registers the running turn under the
+  // same session id, so both sides must share this object.
+  const toolActivityGate = createToolActivityGate()
   const wantsBridge = activeConfig.mcpBridge !== false
     && activeConfig.toolPolicy === 'dsh-owned'
   const bridgeKey = dshMcpBridgeKey({})
@@ -370,6 +375,9 @@ export function apply(ctx: Context, config: ConfigType): void {
           ...((activeConfig.mcpToolAllowlist ?? []).length > 0 ? { toolAllowlist: activeConfig.mcpToolAllowlist } : {}),
           adaptiveBaseOnly: activeConfig.mcpAdaptiveBaseOnly ?? true,
           serverVersion: '0.0.0',
+          onToolActivity: (phase, sessionHandle) => {
+            toolActivityGate.emit(phase, sessionHandle)
+          },
           logger: message => {
             logger.info(message)
             // The host logger has no file sink, so a bridge that silently loses
@@ -430,6 +438,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       if (toolBridge?.active === true) return toolBridge
       return undefined
     },
+    toolActivityGate,
     dshContext: ctx as unknown as DshContextLookup,
   }))
 }

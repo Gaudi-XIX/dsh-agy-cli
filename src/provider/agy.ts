@@ -37,6 +37,12 @@ import {
   type AgyStdinMode,
   type ProcessResult,
 } from '../agy/process.js'
+import {
+  createToolActivityGate,
+  type IdleControlBinding,
+  type IdleControlSink,
+  type ToolActivityGate,
+} from '../agy/idle-gate.js'
 import { getAgentPreset, type AgentPresetId } from '../agent-presets.js'
 import {
   AGY_HOOK_GATE_FAILED,
@@ -187,6 +193,12 @@ export interface AgyAdapterDependencies {
    * start after this adapter is constructed.
    */
   resolveToolBridge?: () => DshToolBridgeHandle | undefined
+  /**
+   * Gate shared with the MCP bridge: a tool the host runs for this session
+   * pauses that session's idle clock. Omitted falls back to a private gate
+   * nobody feeds, so the budget is simply never paused.
+   */
+  toolActivityGate?: ToolActivityGate
 }
 
 /**
@@ -207,6 +219,8 @@ export interface PersistentTransportLike {
     readonly model?: string
     readonly reasoningEffort?: AgyReasoningEffort
     readonly conversation?: string
+    /** Handed the pause/resume handles while the idle budget is armed. */
+    readonly idleControl?: IdleControlBinding
     readonly extraArgs?: readonly string[]
   }): Promise<PersistentTransportResult>
 }
@@ -1134,6 +1148,18 @@ function resolveAgyRetryPolicy(config: AgyRetryPolicyConfig | undefined): Resolv
   }, 'dsh-agy-cli.retryPolicy')
 }
 
+/** `0` disables a clock, so every non-positive value collapses to undefined. */
+function positiveOrUndefined(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/** Unset or unparsable environment variable -> undefined (delegates to config). */
+function readOptionalNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
 function resolveBoundedInteger(
   name: string,
   value: number | undefined,
@@ -1236,7 +1262,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly dshContext: DshContextLookup | undefined
   private readonly agyPath: string | undefined
   private readonly timeoutMs: number | undefined
-  private readonly idleTimeoutMs: number
+  private readonly idleTimeoutMs: number | undefined
   private readonly stdinMode: AgyStdinMode
   private readonly run: AgyProcessRunner
   private readonly sessionMode: 'resume' | 'full'
@@ -1265,6 +1291,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly imageAgent: AgyAgentRuntime | undefined
   private readonly resolveAttachmentStore: () => AgyImageAttachmentStore | undefined
   private readonly resolveToolBridge: (() => DshToolBridgeHandle | undefined) | undefined
+  private readonly toolActivityGate: ToolActivityGate
   private readonly emptyResponseSessions = new Map<string, number>()
   private readonly mcpBridgeEnabled: boolean
   private readonly discovery: AgyModelDiscovery | undefined
@@ -1297,14 +1324,13 @@ export class AgyAdapter extends LlmAdapter {
     this.resolveToolBridge = dependencies.resolveToolBridge
     this.mcpBridgeEnabled = config.mcpBridge !== false
     this.agyPath = config.agyPath?.trim() === '' ? undefined : config.agyPath?.trim()
-    const envTimeout = process.env.DSH_AGY_TIMEOUT_MS ? Number(process.env.DSH_AGY_TIMEOUT_MS) : undefined
-    this.timeoutMs = envTimeout !== undefined && Number.isFinite(envTimeout) && envTimeout > 0
-      ? envTimeout
-      : undefined
-    const envIdleTimeout = process.env.DSH_AGY_IDLE_TIMEOUT_MS ? Number(process.env.DSH_AGY_IDLE_TIMEOUT_MS) : undefined
-    this.idleTimeoutMs = envIdleTimeout !== undefined && Number.isFinite(envIdleTimeout) && envIdleTimeout > 0
-      ? envIdleTimeout
-      : (config.idleTimeoutMs ?? 60_000)
+    // An operator override is the highest-priority input: unset delegates to
+    // the config, 0 disables that clock, a positive value arms it.
+    const envTimeout = readOptionalNumber(process.env.DSH_AGY_TIMEOUT_MS)
+    this.timeoutMs = envTimeout === undefined ? positiveOrUndefined(config.timeoutMs) : positiveOrUndefined(envTimeout)
+    const envIdleTimeout = readOptionalNumber(process.env.DSH_AGY_IDLE_TIMEOUT_MS)
+    this.idleTimeoutMs = envIdleTimeout === undefined ? positiveOrUndefined(config.idleTimeoutMs) : positiveOrUndefined(envIdleTimeout)
+    this.toolActivityGate = dependencies.toolActivityGate ?? createToolActivityGate()
     this.stdinMode = config.stdinMode ?? 'hold'
     this.run = dependencies.runAgyProcess ?? runAgyProcess
     this.sessionMode = config.sessionMode === 'resume' ? 'resume' : 'full'
@@ -1416,6 +1442,11 @@ export class AgyAdapter extends LlmAdapter {
       ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
         ? { cwd: this.sandboxDir }
         : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
+      // Without this the transport falls back to its own 120s inactivity
+      // default (persistent-transport.ts DEFAULT_REQUEST_TIMEOUT_MS): the
+      // persistent path would then cut a silent-but-healthy turn long before
+      // the configured budget. 0 keeps its idle clock off with the budget off.
+      defaultRequestTimeoutMs: this.idleTimeoutMs ?? 0,
       idleTtlMs: this.persistentIdleTtlMs,
       readyTimeoutMs: this.persistentReadyTimeoutMs,
       maxFrameBytes: this.inputFrameLimitBytes,
@@ -1665,6 +1696,7 @@ export class AgyAdapter extends LlmAdapter {
     protocolRepairReason: ToolProtocolRepairReason | undefined,
     mcpToolsEnabled = false,
     skipToolResults = false,
+    idleControl: IdleControlBinding | undefined = undefined,
   ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
     if (toolProtocol !== undefined && (
       dshContextSnapshot?.state !== 'ready'
@@ -1705,7 +1737,8 @@ export class AgyAdapter extends LlmAdapter {
         ? {}
         : { extraArgs: persistentExtraArgsOf(this.mode, this.disableSlashCommands) }),
       ...(this.timeoutMs === undefined ? {} : { timeoutMs: this.timeoutMs }),
-      idleTimeoutMs: this.idleTimeoutMs,
+      ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
+      ...(idleControl === undefined ? {} : { idleControl }),
       maxOutputBytes: this.maxOutputBytes,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       onEvent: payload => {
@@ -2028,6 +2061,18 @@ export class AgyAdapter extends LlmAdapter {
       : undefined
     const useToolBridge = toolBridge?.active === true
     if (useToolBridge && sessionKey !== undefined) toolBridge.setSession(sessionKey)
+    // A tool the host runs for this session produces no AGY output, so the
+    // bridge's activity events pause this turn's idle clock while it runs.
+    // Registered under the DSH session id; the bridge emits the event under
+    // both that transport handle and AGY's own `_meta.sessionId`.
+    const toolActivityReleases: Array<() => void> = []
+    const idleControl: IdleControlBinding | undefined = sessionKey === undefined
+      ? undefined
+      : (sink: IdleControlSink) => {
+        const release = this.toolActivityGate.register(sessionKey, sink)
+        toolActivityReleases.push(release)
+        return release
+      }
     let toolProtocol: StructuredToolProtocol | undefined
     let dshContextSnapshot: DshContextSnapshot | undefined
     const purposeRoute = purposeRouteFor(options.purpose, this.purposeRoutes)
@@ -2257,6 +2302,7 @@ export class AgyAdapter extends LlmAdapter {
               persistentProtocolRepairReason,
               useToolBridge,
               cancelledBinding,
+              idleControl,
             )
             persistentProtocolRepair = false
             persistentProtocolRepairHint = undefined
@@ -2346,6 +2392,7 @@ export class AgyAdapter extends LlmAdapter {
             protocolRepairReason,
             useToolBridge,
             cancelledBinding,
+            idleControl,
           )
           protocolRepair = false
           protocolRepairHint = undefined
@@ -2411,6 +2458,9 @@ export class AgyAdapter extends LlmAdapter {
       throw mapped
     } finally {
       telemetry.durationMs ??= Date.now() - telemetry.startedAt
+      // The turn is over: no later tool call on this session may pause a clock
+      // that no longer exists.
+      for (const release of toolActivityReleases.splice(0)) release()
       await preparedPrompts?.cleanup()
       releaseProcess?.()
       releaseSession?.()
@@ -2434,6 +2484,7 @@ export class AgyAdapter extends LlmAdapter {
     protocolRepairReason: ToolProtocolRepairReason | undefined,
     mcpToolsEnabled = false,
     skipToolResults = false,
+    idleControl: IdleControlBinding | undefined = undefined,
   ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
     if (toolProtocol !== undefined && (
       dshContextSnapshot?.state !== 'ready'
@@ -2477,7 +2528,8 @@ export class AgyAdapter extends LlmAdapter {
       agent: imageRuntime?.agent ?? route.agent,
       model: route.model,
       ...(this.timeoutMs === undefined ? {} : { timeoutMs: this.timeoutMs }),
-      idleTimeoutMs: this.idleTimeoutMs,
+      ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
+      ...(idleControl === undefined ? {} : { idleControl }),
       maxStdoutBytes: this.maxOutputBytes,
       maxStderrBytes: this.maxOutputBytes,
       maxInputFrameBytes: this.inputFrameLimitBytes,

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import { buildAgyChildEnv } from './child-env.js'
 import { spawnStderrDetail } from './errors.js'
+import type { IdleControlBinding } from './idle-gate.js'
 import { redactText } from './redact.js'
 import { AgyStreamProtocolError, encodeAgyUserMessage } from './stream-protocol.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
@@ -28,9 +29,12 @@ export type ProcessTermination = 'completed' | 'non-zero' | 'signaled' | 'aborte
 export type AgyStdinMode = 'close' | 'hold'
 
 /**
- * Default wall-clock watchdog for a `runProcess` run whose caller did not pass
- * a positive `timeoutMs`. A hung AGY process (network drop, dead upstream) must
- * never hold a port or a resource lock forever.
+ * Historical `DEFAULT_WATCHDOG_MS`: the wall clock this module used to impose
+ * on every run. It is no longer a fallback — a caller that omits `timeoutMs`
+ * gets no wall clock at all, and the idle budget is the only backstop. Kept
+ * exported because the literal is anchored by tests and as the record of that
+ * ceiling (a hung AGY process must not hold a port forever; the idle budget now
+ * carries that guarantee).
  */
 export const DEFAULT_WATCHDOG_MS = 180_000
 
@@ -194,9 +198,9 @@ export interface ProcessRequest {
   cwd?: string
   env?: NodeJS.ProcessEnv
   /**
-   * Hard wall-clock ceiling for the whole run. A positive value wins;
-   * omitted or non-positive falls back to the 180s default watchdog
-   * (`DEFAULT_WATCHDOG_MS`) — a run is never unbounded.
+   * Optional hard wall-clock ceiling for the whole run. Only a positive value
+   * arms it; omitted, 0 or negative means no wall clock, so the run's upper
+   * bound is whatever the idle budget allows.
    */
   timeoutMs?: number
   /**
@@ -208,10 +212,17 @@ export interface ProcessRequest {
   /**
    * Inactivity budget: the run is killed when no stdout/stderr line arrives for
    * this long. Re-armed on every delivered line, so a turn that keeps producing
-   * output can run past `timeoutMs` without being cut off. Omitted means only
-   * the wall-clock ceiling applies.
+   * output can run past `timeoutMs` without being cut off. Omitted or 0
+   * disables it.
    */
   idleTimeoutMs?: number
+  /**
+   * Hands this run's idle handles to its owner once the budget is armed, so a
+   * tool-activity gate can pause the clock while a host tool is executing and
+   * re-arm it when the tool settles. A run without an idle budget never calls
+   * it, and the returned release function is invoked when the run settles.
+   */
+  idleControl?: IdleControlBinding
   /** Maximum captured stdout bytes; omitted means unlimited. */
   maxStdoutBytes?: number
   /** Maximum captured stderr bytes; omitted means unlimited. */
@@ -491,52 +502,78 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
     const abortListener = (): void => kill('aborted')
     request.signal?.addEventListener('abort', abortListener, { once: true })
     // Wall-clock watchdog. Explicit positive timeoutMs wins; anything else
-    // falls back to the default 180s ceiling, so no run is ever unbounded.
+    // means no wall clock is armed at all — the idle budget is the only bound.
     const watchdogMs = request.timeoutMs !== undefined && request.timeoutMs > 0
       ? request.timeoutMs
-      : DEFAULT_WATCHDOG_MS
+      : undefined
     const gracefulKillMs = request.gracefulKillMs !== undefined && request.gracefulKillMs >= 0
       ? request.gracefulKillMs
       : WATCHDOG_GRACEFUL_MS
     let gracefulTimer: ReturnType<typeof setTimeout> | undefined
+    let timeout: ReturnType<typeof setTimeout> | undefined
     // Graceful ladder on expiry: cancel first (close the request pipe — the
     // stream-json "no next turn" cue — and signal the direct child), then
     // escalate to a tree kill only when the process outlived the grace period,
-    // leaving no orphan behind.
-    const timeout = setTimeout(() => {
-      if (termination === undefined) termination = 'timeout'
-      // Cancel first: close the request pipe — the stream-json "no next turn"
-      // cue — and, on POSIX, signal the direct child with SIGTERM. On Windows
-      // child.kill() would already be TerminateProcess (the hard kill), so the
-      // pipe EOF is the only graceful cancel cue available there.
-      endStdin()
-      if (process.platform !== 'win32') {
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // already dead — the close handler settles the run
+    // leaving no orphan behind. Armed only when the caller opted into a wall
+    // clock; without one this whole branch stays dormant.
+    if (watchdogMs !== undefined) {
+      timeout = setTimeout(() => {
+        if (termination === undefined) termination = 'timeout'
+        // Cancel first: close the request pipe — the stream-json "no next turn"
+        // cue — and, on POSIX, signal the direct child with SIGTERM. On Windows
+        // child.kill() would already be TerminateProcess (the hard kill), so the
+        // pipe EOF is the only graceful cancel cue available there.
+        endStdin()
+        if (process.platform !== 'win32') {
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // already dead — the close handler settles the run
+          }
         }
-      }
-      gracefulTimer = setTimeout(() => {
-        // Unconditional tree kill: the graceful signal may have taken down the
-        // direct child while a grandchild lingers — the tree sweep is what
-        // guarantees no orphan survives.
-        terminateProcessTree(child)
-      }, gracefulKillMs)
-    }, watchdogMs)
+        gracefulTimer = setTimeout(() => {
+          // Unconditional tree kill: the graceful signal may have taken down the
+          // direct child while a grandchild lingers — the tree sweep is what
+          // guarantees no orphan survives.
+          terminateProcessTree(child)
+        }, gracefulKillMs)
+      }, watchdogMs)
+    }
     // Idle watchdog: re-armed on every stdout/stderr chunk, so long reasoning
     // or a long tool step is not mistaken for a hung process. A turn that keeps
     // producing output outlives `timeoutMs`; only real silence trips it.
+    // Omitted and 0 both disable it; a paused clock re-arms only on resume.
     const idleBudgetMs = request.idleTimeoutMs !== undefined && request.idleTimeoutMs > 0
       ? request.idleTimeoutMs
       : undefined
     let idle: ReturnType<typeof setTimeout> | undefined
+    let idlePaused = false
     const armIdle = (): void => {
-      if (idleBudgetMs === undefined || settled) return
+      if (idleBudgetMs === undefined || settled || idlePaused) return
       if (idle !== undefined) clearTimeout(idle)
       idle = setTimeout(() => kill('idle-timeout'), idleBudgetMs)
     }
     armIdle()
+    // The run's owner registers this sink with the tool activity gate, so a host
+    // tool execution in this session pauses the clock and re-arms it when the
+    // tool settles. A run without an idle budget has no clock to lend.
+    const releaseIdleControl = idleBudgetMs === undefined || request.idleControl === undefined
+      ? undefined
+      : request.idleControl({
+        pause: () => {
+          if (idlePaused) return
+          idlePaused = true
+          if (idle !== undefined) {
+            clearTimeout(idle)
+            idle = undefined
+          }
+        },
+        resume: () => {
+          if (!idlePaused) return
+          idlePaused = false
+          armIdle()
+        },
+      })
     // AGY's own headless default is an unbounded turn, and its `--print-timeout`
     // is passed separately; a fixed wall clock would cut off a healthy turn, so
     // it is opt-in via `timeoutMs` and never implied by the idle budget.
@@ -588,6 +625,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
       // fired, the tree sweep must run even if the process exited on its own
       // in between — that is what guarantees no orphan grandchild survives.
       if (idle !== undefined) clearTimeout(idle)
+      releaseIdleControl?.()
       request.signal?.removeEventListener('abort', abortListener)
       // Attach whatever stderr made it out before the failure so the fatal
       // reason AGY printed is visible instead of a bare exit-code black box.
@@ -611,6 +649,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
       // gracefulTimer stays armed here too, for the same orphan guarantee as
       // in the error handler above.
       if (idle !== undefined) clearTimeout(idle)
+      releaseIdleControl?.()
       request.signal?.removeEventListener('abort', abortListener)
       if (termination !== 'output-limit') flushStdout(true)
       if (outputHandlerError !== undefined) {

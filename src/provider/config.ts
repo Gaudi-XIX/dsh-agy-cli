@@ -63,18 +63,19 @@ export interface Config {
   /** Explicit AGY executable path; empty means discover from environment/PATH. */
   agyPath?: string
   /**
-   * Backstop for one AGY child process: the ceiling on total wall time. Only a
-   * process whose output *never stops* can reach it, because the idle watchdog
-   * below decides every normal case. Omitted means no ceiling.
+   * Optional backstop for one AGY child process: the ceiling on total wall
+   * time. Omitted or 0 means no wall clock at all; the idle watchdog below is
+   * the only timer that normally fires. A positive value is operator
+   * backpressure for a process that never stops producing output.
    */
   timeoutMs?: number
   /**
    * Inactivity budget for one AGY child process: killed when no stdout/stderr
    * line arrives for this long. Re-armed on every line, so a long reasoning
    * step or a long tool chain is never mistaken for a hang — this is the
-   * instrument that actually fires. MUST stay below `timeoutMs`: both timers are
-   * armed inside the same process, so a wall clock that expires first makes
-   * this watchdog unreachable and every healthy long turn dies as `timeout`.
+   * instrument that actually fires. 0 disables it. It does not have to stay
+   * below `timeoutMs`: the wall clock is optional, and when both are set the
+   * one that expires first decides the termination.
    */
   idleTimeoutMs?: number
   /**
@@ -301,8 +302,8 @@ export function createConfigSchema(defaults: {
     agentPreset: z.union(AGENT_PRESET_IDS).description('Optional agent preset'),
     workspaceRoot: z.string().pattern(/^\S(?:.*\S)?$/).description('Deprecated: use DSH session workspace').deprecated().hidden(),
     agyPath: z.string().default('').description('AGY executable path').hidden(),
-    timeoutMs: z.number().min(1).max(3_600_000).default(900_000).description('Backstop wall clock per request ms; only an endless-output run can reach it').hidden(),
-    idleTimeoutMs: z.number().min(1).max(3_600_000).default(300_000).description('Inactivity budget per request ms; re-armed on every output line. Must stay below timeoutMs').hidden(),
+    timeoutMs: z.number().min(0).max(3_600_000).description('Optional wall-clock backstop per request ms; omitted or 0 means no ceiling').hidden(),
+    idleTimeoutMs: z.number().min(0).max(3_600_000).default(1_800_000).description('Inactivity budget per request ms; re-armed on every output line. 0 disables').hidden(),
     stdinMode: z.union(['hold', 'close'] as const).default('hold').description('Keep the request pipe open until AGY closes the turn (hold) or end it as soon as the frame is written (close)').hidden(),
     sessionMode: z.union(['resume', 'full'] as const).default('full').description('Session mode'),
     sessionStorePath: z.string().default('').description('Durable sessionId to conversationId map path; empty uses DSH_HOME/agy-cli/sessions.json'),
@@ -362,8 +363,8 @@ export function createConfigSchema(defaults: {
       agentPreset: { $description: '代理能力预设' },
       workspaceRoot: { $description: '已废弃：请使用 DSH 会话的项目目录，无需手动配置' },
       agyPath: { $description: 'AGY 可执行文件路径，空则自动发现' },
-      timeoutMs: { $description: '单次请求的墙上时钟上限（毫秒）' },
-      idleTimeoutMs: { $description: '单次请求的无输出静默预算（毫秒）；每有一行输出即重新计时' },
+      timeoutMs: { $description: '单次请求的可选墙上时钟上限（毫秒）；留空或 0 = 不设上限' },
+      idleTimeoutMs: { $description: '单次请求的无输出静默预算（毫秒）；每有一行输出即重新计时；0 = 关闭' },
       stdinMode: { $description: '请求管道收尾方式：hold=等 AGY 自己结束本轮再关（默认，避免中途无输出被判死）, close=写完即关' },
       sessionMode: { $description: '会话模式：full=每轮完整历史, resume=复用 AGY 会话' },
       sessionStorePath: { $description: '会话映射（DSH 会话→AGY 对话）的落盘路径；留空用 DSH_HOME/agy-cli/sessions.json，让 resume 模式在宿主重启后仍能续话' },
@@ -401,8 +402,8 @@ export function createConfigSchema(defaults: {
       agentPreset: { $description: 'Agent capability preset' },
       workspaceRoot: { $description: 'Deprecated: uses DSH session workspace, no manual path needed' },
       agyPath: { $description: 'AGY executable path, empty auto-discovers' },
-      timeoutMs: { $description: 'Per-request wall-clock ceiling (ms)' },
-      idleTimeoutMs: { $description: 'Per-request inactivity budget (ms); re-armed on every output line' },
+      timeoutMs: { $description: 'Optional per-request wall-clock ceiling (ms); omitted or 0 means no ceiling' },
+      idleTimeoutMs: { $description: 'Per-request inactivity budget (ms); re-armed on every output line; 0 disables' },
       stdinMode: { $description: 'How the request pipe is retired: hold=wait for AGY to finish the turn (default), close=end right after the frame is written' },
       sessionMode: { $description: 'Session mode: full or resume' },
       sessionStorePath: { $description: 'Path of the durable DSH session to AGY conversation map; empty uses DSH_HOME/agy-cli/sessions.json so resume keeps working after a host restart' },
