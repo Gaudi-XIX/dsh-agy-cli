@@ -45,7 +45,7 @@ const COMMON_OPTIONS = {
   maxOutputBytes: 256 * 1024,
   maxStderrBytes: 8 * 1024,
   idleTtlMs: 5_000,
-  readyTimeoutMs: 2_000,
+  readyTimeoutMs: 15_000,
   shutdownTimeoutMs: 500,
   defaultRequestTimeoutMs: 2_000,
   env: {

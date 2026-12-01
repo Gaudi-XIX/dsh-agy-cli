@@ -208,7 +208,19 @@ interface GateProbeOutcome {
   readonly stdout: string
 }
 
+const GATE_PROBE_ATTEMPTS = 3
+
 function runGateProbe(sandbox: AgyHookGateSandbox, stdinPayload: string): GateProbeOutcome {
+  let outcome = runGateProbeOnce(sandbox, stdinPayload)
+  for (let attempt = 2; attempt <= GATE_PROBE_ATTEMPTS; attempt += 1) {
+    // Transient spawn-failure signature: nonzero exit with empty stdout.
+    if (outcome.status === 0 || outcome.status == null || outcome.stdout.trim() !== '') break
+    outcome = runGateProbeOnce(sandbox, stdinPayload)
+  }
+  return outcome
+}
+
+function runGateProbeOnce(sandbox: AgyHookGateSandbox, stdinPayload: string): GateProbeOutcome {
   // win32 exercises the real quoted .cmd wrapper (the production chain).
   // Other platforms (CI ubuntu/macos) run the same gate .mjs directly with the
   // current Node executable: the gate logic is platform-neutral, and cmd.exe

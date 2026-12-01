@@ -149,3 +149,36 @@ test('quoted .cmd wrapper works with a space-containing sandbox path', async () 
     await rmSandbox(parent)
   }
 })
+
+test('gate probe retries once on a transient empty-stdout failure (flaky probe)', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('flaky-probe-ws')
+  try {
+    await writeFile(
+      sandbox.gateScriptPath,
+      [
+        "import { existsSync, readFileSync, writeFileSync } from 'node:fs'",
+        "import { dirname, join } from 'node:path'",
+        "import { fileURLToPath } from 'node:url'",
+        '',
+        "const marker = join(dirname(fileURLToPath(import.meta.url)), 'flaky-first-call.marker')",
+        "const payload = readFileSync(0, 'utf8')",
+        "if (!existsSync(marker)) {",
+        "  writeFileSync(marker, '1', 'utf8')",
+        "  process.exit(1)",
+        "}",
+        "try {",
+        "  const id = JSON.parse(payload).toolCall.id",
+        "  const decision = id === 'probe-allow' || id === 'probe-view-file-allow' ? 'allow' : 'deny'",
+        "  console.log(JSON.stringify({ decision }))",
+        "} catch {",
+        "  process.exit(1)",
+        "}",
+      ].join('\n'),
+      'utf8',
+    )
+    const outcome = await preflightHookGate(sandbox)
+    assert.equal(outcome.ok, true)
+  } finally {
+    await rmSandbox(parent)
+  }
+})
