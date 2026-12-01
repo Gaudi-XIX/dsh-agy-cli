@@ -393,23 +393,31 @@ function isExpectedImagePath(candidate: string, prepared: PreparedAgyPrompts): b
   return prepared.imagePaths.some(expected => samePath(expected, selected))
 }
 
+/**
+ * A staged-image view_file event is the one built-in AGY tool this provider
+ * relays: the CLI has no native image argument, so the model can only see
+ * pixels by opening a file the bridge staged for this turn. The allowance is
+ * keyed on the staged path, not on a dedicated Agent template, so an
+ * image-bearing turn keeps the default agent (and its quota). Every other
+ * built-in tool event, and any path outside the staged set, still fails closed
+ * in dshOwnedToolEventError.
+ */
 function isAllowedImageToolEvent(
   event: AgyJsonEvent,
   prepared: PreparedAgyPrompts,
-  imageRuntime: AgyAgentRuntime | undefined,
+  turnHasImages: boolean,
 ): boolean {
-  if (
-    !prepared.bridgeActive
-    || imageRuntime?.agentPreset !== 'image-view'
-    || imageRuntime.agent !== 'dsh-agy-image-view'
-  ) return false
+  if (!prepared.bridgeActive || !turnHasImages) return false
 
   const toolName = toolNameOf(event)
   if (toolName !== undefined && toolName !== 'view_file') return false
   if (toolName === undefined && event.event !== 'tool_result') return false
 
+  // Lifecycle events repeat the tool name without arguments; those carry no
+  // path to contradict the staged set. Any path that is present must resolve
+  // to an image staged for this turn.
   const candidates = imageToolPathCandidates(event)
-  return candidates.length === 0 || candidates.every(candidate => isExpectedImagePath(candidate, prepared))
+  return candidates.every(candidate => isExpectedImagePath(candidate, prepared))
 }
 
 /**
@@ -566,7 +574,7 @@ function dshOwnedToolEventError(
   toolProtocol: StructuredToolProtocol | undefined,
   imageContext?: {
     prepared: PreparedAgyPrompts
-    runtime: AgyAgentRuntime | undefined
+    turnHasImages: boolean
   },
   mcpToolsEnabled = false,
 ): LlmError | undefined {
@@ -577,7 +585,7 @@ function dshOwnedToolEventError(
   if (toolProtocol === undefined || !isToolEvent(event)) return undefined
   if (
     imageContext !== undefined
-    && isAllowedImageToolEvent(event, imageContext.prepared, imageContext.runtime)
+    && isAllowedImageToolEvent(event, imageContext.prepared, imageContext.turnHasImages)
   ) return undefined
   if (isIgnorableAgyOrchestrationToolEvent(event)) return undefined
   return new LlmError(
@@ -1288,7 +1296,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly persistentFallback: PersistentFallbackMode
   private readonly persistentTransport: PersistentTransportLike | undefined
   private readonly imageInput: 'off' | 'experimental'
-  private readonly imageAgent: AgyAgentRuntime | undefined
+  private readonly agentCanViewFile: boolean
   private readonly resolveAttachmentStore: () => AgyImageAttachmentStore | undefined
   private readonly resolveToolBridge: (() => DshToolBridgeHandle | undefined) | undefined
   private readonly toolActivityGate: ToolActivityGate
@@ -1313,6 +1321,7 @@ export class AgyAdapter extends LlmAdapter {
     this.addDirs = agentRuntime.addDirs
     this.mode = agentRuntime.mode
     this.disableSlashCommands = agentRuntime.disableSlashCommands
+    this.agentCanViewFile = agentRuntime.agentCanViewFile
     // dsh-owned runs the default AGY agent, so isolation is rebuilt here: the
     // PreToolUse hook gate sandbox is prepared up front and every agy spawn
     // uses it as cwd so agy loads the gate's hooks.json/AGENTS.md/skills.json.
@@ -1399,18 +1408,6 @@ export class AgyAdapter extends LlmAdapter {
     this.persistentFallback = config.persistentFallback === 'never' ? 'never' : 'before-accept'
     this.purposeRoutes = config.purposeRoutes
     this.imageInput = config.imageInput === 'experimental' ? 'experimental' : 'off'
-    const imagePreset = getAgentPreset('image-view')
-    this.imageAgent = this.imageInput !== 'experimental' || imagePreset === undefined
-      ? undefined
-      : {
-          agent: imagePreset.agentName,
-          agentPreset: imagePreset.id,
-          agentCanViewFile: true,
-          workspaceRoot: undefined,
-          addDirs: undefined,
-          mode: imagePreset.mode,
-          disableSlashCommands: true,
-        }
     this.resolveAttachmentStore = dependencies.resolveAttachmentStore
       ?? (() => dependencies.attachmentStore)
     this.currentModels = resolveModelCatalog(this.models, [], readDefaultEffortOverride()).visible
@@ -2259,7 +2256,12 @@ export class AgyAdapter extends LlmAdapter {
       }
       const prepared = await prepareAgyPrompts(options, {
         enabled: this.imageInput === 'experimental',
-        agentCanViewFile: this.imageAgent?.agentCanViewFile === true,
+        // Staged-image reads ride the default agent now, so the capability is
+        // derived from this route's own policy instead of a dedicated template:
+        // dsh-owned experimental image input, or an explicitly configured preset
+        // that whitelists view_file.
+        agentCanViewFile: (this.toolPolicy === 'dsh-owned' && this.imageInput === 'experimental')
+          || this.agentCanViewFile === true,
         attachmentStore: this.resolveAttachmentStore(),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(cancelledBinding ? { skipToolResults: true } : {}),
@@ -2504,9 +2506,12 @@ export class AgyAdapter extends LlmAdapter {
       ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
       ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
     ]
-    const imageRuntime = prepared.turnHasImages ? this.imageAgent : undefined
-    const requestMode = imageRuntime?.mode ?? this.mode
-    const requestDisableSlashCommands = imageRuntime?.disableSlashCommands ?? this.disableSlashCommands
+    // Image turns keep the default agent: the bridge only needs the staged
+    // directories in addDirs, and the staged-path event gate below decides what
+    // the model may open.
+    const turnHasImages = prepared.turnHasImages === true
+    const requestMode = this.mode
+    const requestDisableSlashCommands = this.disableSlashCommands
     const queue = new AsyncQueue<AgyJsonEvent>()
     const parser = new AgyStreamParser({ maxLineLength: this.maxEventLineLength })
     // Narration reaches the host only after the sanitizer: the harness'
@@ -2525,7 +2530,7 @@ export class AgyAdapter extends LlmAdapter {
     let settled = false
     const request: AgyRequest = {
       prompt,
-      agent: imageRuntime?.agent ?? route.agent,
+      agent: route.agent,
       model: route.model,
       ...(this.timeoutMs === undefined ? {} : { timeoutMs: this.timeoutMs }),
       ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
@@ -2639,7 +2644,7 @@ export class AgyAdapter extends LlmAdapter {
         const internalToolError = dshOwnedToolEventError(
           event,
           toolProtocol,
-          { prepared, runtime: imageRuntime },
+          { prepared, turnHasImages },
           mcpToolsEnabled,
         )
         if (internalToolError !== undefined) {

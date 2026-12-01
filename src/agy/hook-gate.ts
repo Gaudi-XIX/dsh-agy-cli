@@ -32,9 +32,12 @@ export function hookGateSandboxDir(): string {
 function gateScriptSource(): string {
   return `#!/usr/bin/env node
 // DSH hook gate: deny-by-default PreToolUse gate for the AGY default agent.
-// Only MCP tool calls addressed to the DSH MCP server are allowed; every AGY
-// built-in tool (shell, file, browser, subagent) is denied. Any failure exits
-// non-zero so AGY treats the tool call as failed (fail closed).
+// Only MCP tool calls addressed to the DSH MCP server are allowed, plus one
+// narrow exception: view_file on a path inside a DSH staged-image directory
+// (the provider stages image attachments under a dsh-agy-image- temp dir, and
+// AGY has no native image argument). Every other built-in tool (shell, file,
+// browser, subagent) is denied. Any failure exits non-zero so AGY treats the
+// tool call as failed (fail closed).
 import { appendFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { EOL } from 'node:os'
@@ -44,6 +47,31 @@ const SERVER_NAME = ${JSON.stringify(AGY_MCP_SERVER_NAME)}
 // Deny/allow audit trail next to the gate script; best-effort only, a logging
 // failure must never flip the gate's decision.
 const LOG_PATH = join(dirname(fileURLToPath(import.meta.url)), 'tool-gate.log')
+
+// Staged image viewing is the only built-in tool this gate allows. The provider
+// stages this turn's image attachments into a temp directory created with the
+// dsh-agy-image- prefix (see IMAGE_STAGE_PREFIX in src/provider/image-bridge.ts)
+// and AGY has no native image argument, so view_file on such a path is the only
+// way the model reaches the pixels. The upstream AGY view_file argument name is
+// unverified, so every string inside the tool arguments is checked; a call that
+// names no staged path still fails closed below.
+const STAGED_IMAGE_MARKER = 'dsh-agy-image-'
+const BACKSLASH = String.fromCharCode(92)
+const SLASH = String.fromCharCode(47)
+
+function isStagedImagePath(value) {
+  if (typeof value !== 'string' || !value.includes(STAGED_IMAGE_MARKER)) return false
+  const normalized = value.split(BACKSLASH).join(SLASH)
+  if (normalized.startsWith(SLASH)) return true
+  return /^[a-z]$/i.test(normalized.slice(0, 1)) && normalized.slice(1, 2) === ':'
+}
+
+function argsHitStagedImagePath(args) {
+  if (typeof args === 'string') return isStagedImagePath(args)
+  if (Array.isArray(args)) return args.some(argsHitStagedImagePath)
+  if (args === null || typeof args !== 'object') return false
+  return Object.values(args).some(argsHitStagedImagePath)
+}
 
 function respond(decision) {
   process.stdout.write(JSON.stringify(decision) + EOL)
@@ -64,9 +92,13 @@ try {
     respond({ decision: 'allow' })
     process.exit(0)
   }
+  if (toolName === 'view_file' && argsHitStagedImagePath(payload?.toolCall?.args)) {
+    respond({ decision: 'allow' })
+    process.exit(0)
+  }
   respond({
     decision: 'deny',
-    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (call_mcp_tool with ServerName "' + SERVER_NAME + '") instead of "' + String(toolName ?? 'unknown') + '".',
+    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (call_mcp_tool with ServerName "' + SERVER_NAME + '") instead of "' + String(toolName ?? 'unknown') + '". The only built-in exception is view_file on a staged DSH image path (marked ' + STAGED_IMAGE_MARKER + ').',
   })
   try {
     appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), decision: 'deny', tool: String(toolName ?? 'unknown') }) + EOL)
@@ -81,9 +113,11 @@ try {
 
 const BRIDGE_AGENTS_MD = `# DSH bridge notice
 
-This session runs the default AGY agent without its built-in tools. There is no
-shell, no file editing, no browser and no subagent access here. A PreToolUse
-hook denies every built-in tool call.
+This session runs the default AGY agent. A PreToolUse hook denies every
+built-in tool call with one exception: view_file on a path inside a staged DSH
+image directory (marked dsh-agy-image-) is allowed, so an image attached to the
+turn can be inspected. There is no shell, no file editing, no browser and no
+subagent access here.
 
 All real work happens through the tools of the DSH MCP server
 (call_mcp_tool with ServerName "dsh"), which run inside DSH's own permission
@@ -207,9 +241,10 @@ function decisionOf(outcome: GateProbeOutcome): string | undefined {
 }
 
 /**
- * Full preflight: parse check plus three synthetic probes over the real
- * win32 .cmd chain (deny for built-ins, allow for the DSH MCP bridge,
- * non-zero exit for malformed input).
+ * Full preflight: parse check plus five synthetic probes over the real
+ * win32 .cmd chain (deny for built-ins, allow for the DSH MCP bridge, the
+ * staged-image view_file exception in both directions, non-zero exit for
+ * malformed input).
  */
 export async function preflightHookGate(sandbox: AgyHookGateSandbox): Promise<PreflightResult> {
   verifyHooksJsonParse(sandbox)
@@ -222,6 +257,16 @@ export async function preflightHookGate(sandbox: AgyHookGateSandbox): Promise<Pr
       hookEventName: 'PreToolUse',
       toolCall: { id: 'probe-allow', name: 'call_mcp_tool', args: { ServerName: AGY_MCP_SERVER_NAME, ToolName: 'probe', Arguments: {} } },
     })),
+    // The staged-image view_file exception, both directions: a staged path is
+    // allowed, the same tool naming an ordinary absolute path is not.
+    viewFileAllow: runGateProbe(sandbox, JSON.stringify({
+      hookEventName: 'PreToolUse',
+      toolCall: { id: 'probe-view-file-allow', name: 'view_file', args: { AbsolutePath: join(sandbox.sandboxDir, 'dsh-agy-image-probe', 'sample.png') } },
+    })),
+    viewFileDeny: runGateProbe(sandbox, JSON.stringify({
+      hookEventName: 'PreToolUse',
+      toolCall: { id: 'probe-view-file-deny', name: 'view_file', args: { AbsolutePath: 'C:\\Windows\\system.ini' } },
+    })),
     malformed: runGateProbe(sandbox, 'not-json at all'),
   }
   if (decisionOf(probes.deny) !== 'deny') {
@@ -229,6 +274,12 @@ export async function preflightHookGate(sandbox: AgyHookGateSandbox): Promise<Pr
   }
   if (decisionOf(probes.allow) !== 'allow') {
     throw new AgyHookGateError('hook gate preflight allow probe failed', `status=${probes.allow.status} stdout=${probes.allow.stdout.trim()}`)
+  }
+  if (decisionOf(probes.viewFileAllow) !== 'allow') {
+    throw new AgyHookGateError('hook gate preflight staged view_file allow probe failed', `status=${probes.viewFileAllow.status} stdout=${probes.viewFileAllow.stdout.trim()}`)
+  }
+  if (decisionOf(probes.viewFileDeny) !== 'deny') {
+    throw new AgyHookGateError('hook gate preflight staged view_file deny probe failed', `status=${probes.viewFileDeny.status} stdout=${probes.viewFileDeny.stdout.trim()}`)
   }
   if (probes.malformed.status === 0) {
     throw new AgyHookGateError('hook gate preflight malformed-input probe did not fail closed', `status=${probes.malformed.status}`)
@@ -242,6 +293,8 @@ export interface PreflightResult {
   readonly probes?: {
     deny: GateProbeOutcome
     allow: GateProbeOutcome
+    viewFileAllow: GateProbeOutcome
+    viewFileDeny: GateProbeOutcome
     malformed: GateProbeOutcome
   }
 }

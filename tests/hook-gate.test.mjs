@@ -113,6 +113,29 @@ test('fail-closed: corrupt hooks.json makes preflight and parse check throw AGY_
   }
 })
 
+test('gate narrow allowance: staged view_file allowed, other built-ins denied', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('view-file-ws')
+  try {
+    const decide = (name, args) => JSON.parse(spawnSync('cmd.exe', ['/c', '"' + sandbox.gateCmdPath + '"'], {
+      cwd: sandbox.sandboxDir,
+      input: JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name, args } }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      shell: false,
+    }).stdout).decision
+
+    const stagedPath = join(sandbox.sandboxDir, 'dsh-agy-image-probe', 'sample.png')
+    assert.equal(decide('view_file', { AbsolutePath: stagedPath }), 'allow')
+    // Same tool, a path outside the staged image set: still denied.
+    assert.equal(decide('view_file', { AbsolutePath: 'C:\\Windows\\system.ini' }), 'deny')
+    // Every other built-in tool stays denied, and so does a pathless view_file.
+    assert.equal(decide('run_command', { CommandLine: 'echo x' }), 'deny')
+    assert.equal(decide('view_file', {}), 'deny')
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
 test('quoted .cmd wrapper works with a space-containing sandbox path', async () => {
   const { parent, sandbox } = await makeSandbox('space path ws')
   try {
