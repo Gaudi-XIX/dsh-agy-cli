@@ -12,7 +12,7 @@ if (files.length === 0) {
   console.error('No test files found')
   process.exitCode = 1
 } else {
-  const child = spawn(process.execPath, ['--test', ...files], {
+  const child = spawn(process.execPath, ['--test', '--test-concurrency', '4', ...files], {
     stdio: 'inherit',
     shell: false,
     windowsHide: true,
