@@ -107,19 +107,16 @@ npx @deepseek-ai/dsh plugin --profile desktop add dsh-agy-cli
 npm run build
 
 # 2. 挂载本地源码仓到 DSH profile（自动写入 link: 依赖并建立 Junction）
-npx @deepseek-ai/dsh plugin --profile desktop add link:F:/AgentData/dsh-agy-cli
+npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
 ```
 
 或者手动确认 / 建立目录 Junction（以 `desktop` profile 为例）：
 
 ```powershell
 # 查看是否已建立 Junction 指向本地开发仓
-Get-Item "$env:USERPROFILE\.dsh\profiles\desktop
-ode_modules\dsh-agy-cli" | Select-Object LinkType, Target
-# 实际数据目录若位于 F:\AgentData\dsh\data\profiles\desktop
-ode_modules\dsh-agy-cli，
-# 也可使用 cmd /c mklink /J <profile>
-ode_modules\dsh-agy-cli F:\AgentData\dsh-agy-cli
+Get-Item "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-agy-cli" | Select-Object LinkType, Target
+# 实际数据目录若位于 F:\AgentData\dsh\data\profiles\desktop\node_modules\dsh-agy-cli，
+# 也可使用 cmd /c mklink /J <profile>\node_modules\dsh-agy-cli F:\defws\dsh-agy-cli
 ```
 
 ### 安装 Bundled Agent 预设（可选）
@@ -149,7 +146,7 @@ npx dsh-agy-cli doctor --profile desktop
 在本地终端直接探测运行中的 AGY Language Server 端口与模型配额，无需打开浏览器网页登录：
 
 ```powershell
-cd F:\AgentData\dsh-agy-cli
+cd F:\defws\dsh-agy-cli
 npm run quota
 ```
 
