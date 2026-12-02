@@ -48,7 +48,7 @@ async function withAllowOutsideCwd(value, body) {
   }
 }
 
-test('applyEdits rejects a ../ escape and writes nothing (AC1)', async () => {
+test('applyEdits rejects a ../ escape and writes nothing (AC1.1)', async () => {
   const { root, outside } = await workspacePair()
   const inside = join(root, 'inside.txt')
   const outsideFile = join(outside, 'secret.txt')
@@ -69,7 +69,7 @@ test('applyEdits rejects a ../ escape and writes nothing (AC1)', async () => {
   assert.equal(await readFile(outsideFile, 'utf8'), 'outside one\n')
 })
 
-test('applyEdits rejects an absolute path outside the workspace (AC1)', async () => {
+test('applyEdits rejects an absolute path outside the workspace (AC1.1)', async () => {
   const { root, outside } = await workspacePair()
   const outsideFile = join(outside, 'abs.txt')
   await writeFile(outsideFile, 'outside two\n', 'utf8')
@@ -81,7 +81,7 @@ test('applyEdits rejects an absolute path outside the workspace (AC1)', async ()
   assert.equal(await readFile(outsideFile, 'utf8'), 'outside two\n')
 })
 
-test('applyEdits rejects a directory symlink that escapes the workspace (AC1)', async t => {
+test('applyEdits rejects a directory symlink that escapes the workspace (AC1.1)', async t => {
   const { root, outside } = await workspacePair()
   const outsideFile = join(outside, 'linked.txt')
   await writeFile(outsideFile, 'outside three\n', 'utf8')
@@ -100,7 +100,7 @@ test('applyEdits rejects a directory symlink that escapes the workspace (AC1)', 
   assert.equal(await readFile(outsideFile, 'utf8'), 'outside three\n')
 })
 
-test('applyEdits allows a plain path inside the workspace (AC1)', async () => {
+test('applyEdits allows a plain path inside the workspace (AC1.3)', async () => {
   const { root } = await workspacePair()
   const file = join(root, 'plain.txt')
   await writeFile(file, 'plain one\n', 'utf8')
@@ -110,7 +110,7 @@ test('applyEdits allows a plain path inside the workspace (AC1)', async () => {
   assert.deepEqual(result.replacedCounts, { [file]: 1 })
 })
 
-test('applyEdits allows a symlink that points inside the workspace (AC1)', async t => {
+test('applyEdits allows a symlink that points inside the workspace (AC1.3)', async t => {
   const { root } = await workspacePair()
   const real = join(root, 'real')
   await mkdir(real)
@@ -128,7 +128,7 @@ test('applyEdits allows a symlink that points inside the workspace (AC1)', async
   assert.equal(await readFile(file, 'utf8'), 'INNER one\n')
 })
 
-test('applyEdits allows dot-prefixed file names inside the workspace (AC1)', async () => {
+test('applyEdits allows dot-prefixed file names inside the workspace (AC1.3)', async () => {
   const { root } = await workspacePair()
   const hiddenDir = join(root, '.config')
   await mkdir(hiddenDir)
@@ -139,7 +139,7 @@ test('applyEdits allows dot-prefixed file names inside the workspace (AC1)', asy
   assert.equal(await readFile(file, 'utf8'), 'HIDDEN one\n')
 })
 
-test('DSH_AGY_ALLOW_OUTSIDE_CWD=1 lets an outside edit through (AC1)', async () => {
+test('DSH_AGY_ALLOW_OUTSIDE_CWD=1 lets an outside edit through (AC1.4)', async () => {
   const { root, outside } = await workspacePair()
   const outsideFile = join(outside, 'switch.txt')
   await writeFile(outsideFile, 'switch one\n', 'utf8')
@@ -152,7 +152,7 @@ test('DSH_AGY_ALLOW_OUTSIDE_CWD=1 lets an outside edit through (AC1)', async () 
   assert.equal(isOutsideCwdAllowed(), false)
 })
 
-test('the escape hatch only honours the literal 1 (AC1)', async () => {
+test('the escape hatch only honours the literal 1 (AC1.4)', async () => {
   const { root, outside } = await workspacePair()
   const outsideFile = join(outside, 'strict.txt')
   for (const value of ['0', 'true', '', undefined]) {
@@ -168,7 +168,7 @@ test('the escape hatch only honours the literal 1 (AC1)', async () => {
   }
 })
 
-test('applyEdits rejects a verify target outside the workspace (AC1)', async () => {
+test('applyEdits rejects a verify target outside the workspace (AC1.5)', async () => {
   const { root, outside } = await workspacePair()
   const inside = join(root, 'verify-inside.txt')
   const outsideFile = join(outside, 'verify-outside.txt')
@@ -185,7 +185,7 @@ test('applyEdits rejects a verify target outside the workspace (AC1)', async () 
   assert.equal(await readFile(inside, 'utf8'), 'inside four\n')
 })
 
-test('dispatchBatchTool forwards the workspace root and refuses a relative one (AC2)', async () => {
+test('dispatchBatchTool forwards the workspace root and refuses a relative one (AC2.2)', async () => {
   const { root, outside } = await workspacePair()
   const inside = join(root, 'dispatch.txt')
   const outsideFile = join(outside, 'dispatch-outside.txt')
