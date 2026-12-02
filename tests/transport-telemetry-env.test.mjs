@@ -3,7 +3,10 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ExperimentalAgyTransport as Experimental } from '../lib/agy/experimental-transport.js'
-import { ExperimentalAgyTransport as Persistent } from '../lib/agy/persistent-transport.js'
+import {
+  DEFAULT_READY_TIMEOUT_MS,
+  ExperimentalAgyTransport as Persistent,
+} from '../lib/agy/persistent-transport.js'
 
 // 4 个遥测禁用变量的字面值只在 src/agy/child-env.ts 声明一次；两处 transport
 // spawn 把调用方 env 作为 extra 交给单源组装，由单源把禁用值放在最后。
@@ -45,7 +48,8 @@ const COMMON_OPTIONS = {
   maxOutputBytes: 256 * 1024,
   maxStderrBytes: 8 * 1024,
   idleTtlMs: 5_000,
-  readyTimeoutMs: 15_000,
+  // Readiness pin = 3x the production default (15_000); see tests/agy-ready-timeout-single-source.test.mjs.
+  readyTimeoutMs: DEFAULT_READY_TIMEOUT_MS * 3,
   shutdownTimeoutMs: 500,
   defaultRequestTimeoutMs: 2_000,
   env: {

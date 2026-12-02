@@ -7,6 +7,7 @@ import {
   parsePersistentFrame,
   PersistentTransportError,
 } from '../lib/agy/experimental-transport.js'
+import { DEFAULT_READY_TIMEOUT_MS } from '../lib/agy/persistent-transport.js'
 
 const fixture = fileURLToPath(new URL('./fixtures/persistent-worker.mjs', import.meta.url))
 
@@ -19,7 +20,8 @@ function transport(overrides = {}) {
     maxOutputBytes: 256 * 1024,
     maxStderrBytes: 8 * 1024,
     idleTtlMs: 5_000,
-    readyTimeoutMs: 15_000,
+    // Readiness pin = 3x the production default (15_000); see tests/agy-ready-timeout-single-source.test.mjs.
+    readyTimeoutMs: DEFAULT_READY_TIMEOUT_MS * 3,
     shutdownTimeoutMs: 500,
     defaultRequestTimeoutMs: 2_000,
     ...overrides,
