@@ -44,6 +44,23 @@ export interface McpEndpointIdentity {
   readonly routeSegment: string
 }
 
+/**
+ * The single source of the endpoint identity fallback.
+ *
+ * The bridge caches the identity per bridge key so a rebuilt bridge keeps the
+ * same route and token AGY was told about; this resolver mints the pair the
+ * first time. Passing an existing identity returns that exact reference: the
+ * stability tests assert reference equality across rebuilds, and a fresh copy
+ * would silently break it.
+ */
+export function resolveMcpEndpointIdentity(identity?: McpEndpointIdentity): McpEndpointIdentity {
+  if (identity !== undefined) return identity
+  return {
+    token: randomBytes(32).toString('hex'),
+    routeSegment: randomBytes(16).toString('hex'),
+  }
+}
+
 export interface McpEndpointOptions {
   readonly serverName: string
   readonly serverVersion: string
@@ -117,8 +134,7 @@ export function mountMcpEndpoint(
   webServer: DshWebServerLike,
   options: McpEndpointOptions,
 ): McpEndpoint {
-  const token = options.identity?.token ?? randomBytes(32).toString('hex')
-  const routeSegment = options.identity?.routeSegment ?? randomBytes(16).toString('hex')
+  const { token, routeSegment } = resolveMcpEndpointIdentity(options.identity)
   const path = `/api/dsh-agy-cli/mcp/${routeSegment}`
   // The AGY conversation this bridge currently serves. AGY sends its own
   // session id when it has one; otherwise the transport handle is this value,
