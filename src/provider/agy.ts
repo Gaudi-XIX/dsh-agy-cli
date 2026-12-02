@@ -1106,6 +1106,13 @@ function normalizeReasoningEffort(value: unknown): AgyReasoningEffort | undefine
   )
 }
 
+function supportsAgyReasoningEffort(model: string): boolean {
+  const id = model.toLowerCase()
+  // Orchestrator models are listed without low/medium/high variants and reject
+  // --effort before reading input; Gemini generation models accept it.
+  return id.startsWith('gemini-') && !id.startsWith('gemini-pro-orchestrator')
+}
+
 // The panel's "default thinking strength" control writes ~/.dsh/agy-cli/
 // runtime-overrides.json; this reads it back so the generation path uses the
 // user's choice as the last-resort effort instead of the built-in 'high'.
@@ -1628,7 +1635,7 @@ export class AgyAdapter extends LlmAdapter {
     // Re-read per call with a 30s TTL (the panel can change it without a restart);
     // absent/invalid file falls back to 'high', the built-in gemini default.
     const overrideEffort = readDefaultEffortOverride()
-    const defaultEffort: ReasoningEffortId | undefined = baseId.toLowerCase().startsWith('gemini-')
+    const defaultEffort: ReasoningEffortId | undefined = supportsAgyReasoningEffort(baseId)
       ? (overrideEffort ?? 'high') as ReasoningEffortId
       : undefined
     const inputModalities = this.imageInput === 'experimental'
@@ -2066,12 +2073,14 @@ export class AgyAdapter extends LlmAdapter {
     // When nothing higher in the chain chose an effort, the last-resort default is the
     // user's panel setting (runtime overrides file) if present, else the built-in 'high'
     // for gemini-* to avoid AGY_REQUEST "requires --effort".
-    const defaultEffortForModel = baseModel.toLowerCase().startsWith('gemini-')
+    const supportsEffort = supportsAgyReasoningEffort(baseModel)
+    const defaultEffortForModel = supportsEffort
       ? (readDefaultEffortOverride() ?? 'high') as AgyReasoningEffort
       : undefined
     let effectiveEffort: AgyReasoningEffort | undefined = purposeReasoningEffort ?? requestedReasoningEffort ?? suffixEffort ?? defaultEffortForModel
-    // Claude models in AGY 1.1.17 report "is not supported for model" when --effort is sent; suppress for claude-*
-    if (baseModel.toLowerCase().startsWith('claude-')) effectiveEffort = undefined
+    // Claude and Orchestrator models reject --effort; suppress even an
+    // explicitly requested effort so AGY accepts the model selection.
+    if (!supportsEffort) effectiveEffort = undefined
     const route: EffectiveAgyRoute = {
       model: baseModel,
       agent: purposeRoute?.agent ?? this.agent,
