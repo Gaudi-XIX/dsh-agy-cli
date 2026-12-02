@@ -248,8 +248,8 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
         // `listTools` is the scoped one that matters.
       },
       {
-        ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
-        ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
+        configRoot: options.agyConfigRoot ?? agyConfigRoot(),
+        settingsRoot: options.agySettingsRoot ?? agySettingsRoot(),
         ...(options.logger === undefined ? {} : { logger: options.logger }),
       },
     )
@@ -268,8 +268,8 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
       sessionMountedTools.clear()
       endpoint.dispose()
       await unregisterAgyMcpServer({
-        ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
-        ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
+        configRoot: options.agyConfigRoot ?? agyConfigRoot(),
+        settingsRoot: options.agySettingsRoot ?? agySettingsRoot(),
         ...(options.logger === undefined ? {} : { logger: options.logger }),
       }).catch(() => {})
     },
