@@ -66,21 +66,17 @@ export interface AgyMcpRegistrationOptions {
 }
 
 /**
- * The directory AGY reads `mcp_config.json` and `agents/` from.
+ * The directory AGY reads `mcp_config.json` and global `agents/` from.
  *
- * It is the `gemini-root-config` child of the CLI data directory. `agy mcp
- * list`, `agy agents`, and `agy mcp add` all read and write this nested root —
- * verified by adding a server with the CLI and watching only the nested copy
- * change on disk.
- *
- * `HOME`/`USERPROFILE` overrides do not relocate this either: the CLI resolves
- * it through the Windows known-folder API, so tests must pass `configRoot`
- * rather than trying to sandbox the process environment.
+ * Current AGY releases use the shared `~/.gemini/config` directory. Verified
+ * against AGY 1.5.22 by adding a server with `agy mcp add` and watching this
+ * file change. Older plugin releases incorrectly used the nested
+ * `antigravity-cli/gemini-root-config` directory.
  */
 export function agyConfigRoot(): string {
   const explicit = process.env.DSH_AGY_CONFIG_ROOT
   if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim()
-  return join(homedir(), '.gemini', 'antigravity-cli', 'gemini-root-config')
+  return join(homedir(), '.gemini', 'config')
 }
 
 /**
@@ -138,8 +134,8 @@ export function isOwnedEntry(value: unknown): boolean {
 
 function entryFor(entry: AgyMcpEntry): Record<string, unknown> {
   return {
-    type: 'http',
-    url: entry.url,
+    serverUrl: entry.url,
+    disabled: false,
     headers: {
       'x-dsh-owner': OWNER_TAG,
       authorization: `Bearer ${entry.token}`,

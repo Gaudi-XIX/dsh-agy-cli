@@ -437,7 +437,7 @@ test('AGY MCP registration writes an owned entry and preserves foreign servers',
     const written = JSON.parse(await readFile(configPath, 'utf8'))
     assert.ok(written.mcpServers.someoneElse, 'foreign entry survives')
     const entry = written.mcpServers[AGY_MCP_SERVER_NAME]
-    assert.equal(entry.url, 'http://127.0.0.1:1234/x')
+    assert.equal(entry.serverUrl, 'http://127.0.0.1:1234/x')
     assert.equal(entry.headers.authorization, 'Bearer tok')
     assert.ok(isOwnedEntry(entry), 'entry is attributed to this plugin')
 
