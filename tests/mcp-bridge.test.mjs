@@ -848,8 +848,10 @@ test('the bridge auto-mounts an unprojected host tool on call', async () => {
 
 test('the bridge routes apply_edits end-to-end and rolls back on failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agy-mcp-batch-'))
+  const outside = await mkdtemp(join(tmpdir(), 'agy-mcp-batch-outside-'))
   try {
     await writeFile(join(root, 'a.txt'), 'hello world', 'utf8')
+    await writeFile(join(outside, 'escape.txt'), 'do not touch\n', 'utf8')
     await writeFile(join(root, 'b.txt'), 'second file', 'utf8')
     const webServer = fakeWebServer()
     let hostCalled = false
@@ -864,6 +866,8 @@ test('the bridge routes apply_edits end-to-end and rolls back on failure', async
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      // The session workspace is host state: without it the batch tool must refuse.
+      workspaceRootLookup: () => root,
     })
     bridge.setSession('session-batch')
     const path = new URL(bridge.url).pathname
@@ -894,6 +898,115 @@ test('the bridge routes apply_edits end-to-end and rolls back on failure', async
     assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'hello bridge', 'rollback: first file untouched')
     assert.equal(await readFile(join(root, 'b.txt'), 'utf8'), '2nd')
     assert.equal(hostCalled, false, 'batch tools must not fall through to the host executor')
+
+    // An absolute path outside the session workspace is refused before any write.
+    const escape = await call({ edits: [{ file: join(outside, 'escape.txt'), pattern: 'touch', replacement: 'TOUCHED' }] })
+    const escapeResult = JSON.parse(escape.body).result
+    assert.equal(escapeResult.isError, true)
+    assert.match(escapeResult.content[0].text, /path escapes the workspace/)
+    assert.equal(await readFile(join(outside, 'escape.txt'), 'utf8'), 'do not touch\n')
+
+    // No workspace lookup: fail closed. With the explicit switch: pre-boundary behaviour.
+    const bareServer = fakeWebServer()
+    const bare = await startDshMcpBridge({
+      webServer: bareServer,
+      tools: {
+        schemas: () => [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+        async execute() { throw new Error('host must not be called for apply_edits') },
+      },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+    })
+    bare.setSession('session-batch')
+    const bareCall = args => postRoute(bareServer, new URL(bare.url).pathname, bare.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'apply_edits', arguments: args },
+    }))
+    const denied = await bareCall({ edits: [{ file: join(root, 'a.txt'), pattern: 'bridge', replacement: 'BARE' }] })
+    const deniedResult = JSON.parse(denied.body).result
+    assert.equal(deniedResult.isError, true)
+    assert.match(deniedResult.content[0].text, /workspace root is unknown/)
+    assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'hello bridge')
+
+    const previousSwitch = process.env.DSH_AGY_ALLOW_OUTSIDE_CWD
+    process.env.DSH_AGY_ALLOW_OUTSIDE_CWD = '1'
+    try {
+      const allowed = await bareCall({ edits: [{ file: join(root, 'a.txt'), pattern: 'bridge', replacement: 'SWITCHED' }] })
+      assert.equal(JSON.parse(allowed.body).result.isError, false)
+    } finally {
+      if (previousSwitch === undefined) delete process.env.DSH_AGY_ALLOW_OUTSIDE_CWD
+      else process.env.DSH_AGY_ALLOW_OUTSIDE_CWD = previousSwitch
+    }
+    assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'hello SWITCHED')
+    await bare.dispose()
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('the bridge resolves the workspace root through the session keys (R1)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-batch-r1-'))
+  try {
+    await writeFile(join(root, 'r1.txt'), 'before', 'utf8')
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        schemas: () => [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+        async execute() { throw new Error('host must not be called for apply_edits') },
+      },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      // The host knows the session under the DSH id only; AGY's own
+      // `_meta.sessionId` is a different value.
+      workspaceRootLookup: (key) => (key === 'session-batch' ? root : undefined),
+    })
+    bridge.setSession('session-batch')
+    const path = new URL(bridge.url).pathname
+    const call = (args, meta) => postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'apply_edits', arguments: args, ...(meta === undefined ? {} : { _meta: meta }) },
+    }))
+
+    const ok = await call({ edits: [{ file: join(root, 'r1.txt'), pattern: 'before', replacement: 'after' }] }, { sessionId: 'agy-conversation-42' })
+    const okResult = JSON.parse(ok.body).result
+    assert.equal(okResult.isError, false)
+    assert.equal(await readFile(join(root, 'r1.txt'), 'utf8'), 'after')
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the bridge fails closed when no session key names a workspace root (R1)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-batch-r1-'))
+  try {
+    await writeFile(join(root, 'r1.txt'), 'before', 'utf8')
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        schemas: () => [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+        async execute() { throw new Error('host must not be called for apply_edits') },
+      },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      // Neither the AGY conversation id nor the DSH session id is known here.
+      workspaceRootLookup: (key) => (key === 'session-other' ? root : undefined),
+    })
+    bridge.setSession('session-batch')
+    const path = new URL(bridge.url).pathname
+    const call = (args, meta) => postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'apply_edits', arguments: args, ...(meta === undefined ? {} : { _meta: meta }) },
+    }))
+
+    const denied = await call({ edits: [{ file: join(root, 'r1.txt'), pattern: 'before', replacement: 'after' }] }, { sessionId: 'agy-conversation-42' })
+    const deniedResult = JSON.parse(denied.body).result
+    assert.equal(deniedResult.isError, true)
+    assert.match(deniedResult.content[0].text, /workspace root is unknown/)
+    assert.equal(await readFile(join(root, 'r1.txt'), 'utf8'), 'before')
     await bridge.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })

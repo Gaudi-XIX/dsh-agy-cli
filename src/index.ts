@@ -23,7 +23,7 @@ import { appendAgyDiagnosticRecord, AGY_DIAGNOSTIC_LOG_PATH } from './agy/log.js
 import { configuredModels, readConfigFlag, resolveModelCatalog } from './provider/config.js'
 import { SessionRegistry } from './session/store.js'
 import { FileSessionStore, resolveSessionStorePath } from './session/file-store.js'
-import type { DshContextLookup } from './dsh/context.js'
+import type { DshContextLookup, DshSessionStoreLike } from './dsh/context.js'
 
 export const name = 'dsh-agy-cli'
 /**
@@ -372,6 +372,14 @@ export function apply(ctx: Context, config: ConfigType): void {
           // stays undefined for the life of the host.
           sessionControllerLookup: () => ctx.get('sessionController') as DshSessionControllerLike | undefined,
           agentsLookup: () => ctx.get('agents') as { get(sessionId: unknown): unknown } | undefined,
+          // The batch tool `apply_edits` writes files itself, so it needs the
+          // session workspace. Read it per call: the sessions service mounts
+          // asynchronously and a snapshot taken here can pin `undefined`.
+          workspaceRootLookup: (sessionHandle: string) => {
+            const sessions = ctx.get('sessions') as DshSessionStoreLike | undefined
+            const cwd = sessions?.get(sessionHandle)?.header?.cwd
+            return typeof cwd === 'string' && cwd.trim().length > 0 ? cwd : undefined
+          },
           ...((activeConfig.mcpToolAllowlist ?? []).length > 0 ? { toolAllowlist: activeConfig.mcpToolAllowlist } : {}),
           adaptiveBaseOnly: activeConfig.mcpAdaptiveBaseOnly ?? true,
           serverVersion: '0.0.0',

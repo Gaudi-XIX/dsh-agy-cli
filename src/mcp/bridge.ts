@@ -14,6 +14,7 @@
  * any call that has no agent to route through.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import {
   mountMcpEndpoint,
   type DshWebServerLike,
@@ -38,7 +39,7 @@ import {
   type ToolProjectionResult,
 } from './tool-projection.js'
 import type { McpCallResult, McpTextContent, McpToolDescriptor } from './protocol.js'
-import { dispatchBatchTool, BATCH_TOOL_DESCRIPTORS } from './batch-tools.js'
+import { dispatchBatchTool, isOutsideCwdAllowed, BATCH_TOOL_DESCRIPTORS } from './batch-tools.js'
 import { filterToolOutput } from './output-filter.js'
 
 /** The subset of the DSH tool registry this bridge uses. */
@@ -100,6 +101,14 @@ export interface DshMcpBridgeOptions {
   readonly sessionControllerLookup?: (() => DshSessionControllerLike | undefined) | undefined
   /** Direct Cordis agent registry lookup, resolving child/subagent sessions. */
   readonly agentsLookup?: (() => { get(sessionId: unknown): unknown } | undefined) | undefined
+  /**
+   * Late-bound lookup of the session workspace root, used to keep the local
+   * batch tool `apply_edits` inside the session's working directory. Resolved
+   * per call rather than snapshotted at mount, mirroring `sessionControllerLookup`.
+   * `undefined` or a non-absolute result rejects the call (isError, nothing
+   * written) unless DSH_AGY_ALLOW_OUTSIDE_CWD=1 turns the boundary off.
+   */
+  readonly workspaceRootLookup?: ((sessionHandle: string) => string | undefined) | undefined
   /** Optional allowlist of DSH tool names exposed to AGY. */
   readonly toolAllowlist?: readonly string[] | undefined
   /**
@@ -630,8 +639,35 @@ async function executeDshTool(
   // at the `descriptor === undefined` branch above, and the global view always
   // projects the batch tools. The local executor grants no host privileges.
   if (BATCH_TOOL_DESCRIPTORS.some(batchDescriptor => batchDescriptor.name === name)) {
+    // The workspace boundary belongs to the local executor, but the workspace
+    // root is host state: resolve it here, per call, and fail closed when the
+    // session has no usable root. The exit switch skips the lookup entirely so
+    // the pre-boundary behaviour comes back unchanged.
+    let workspaceRoot: string | undefined
+    if (name === 'apply_edits' && !isOutsideCwdAllowed()) {
+      // A request names its session twice: AGY stamps its own
+      // `_meta.sessionId` while the adapter registered under the DSH session
+      // id, and the host state is keyed by the DSH id. Try every key the
+      // request carries before failing closed.
+      const candidateKeys = [...new Set([sessionHandle, ...(sessionKeys ?? [])])].filter(key => key.length > 0)
+      let resolved: string | undefined
+      for (const key of candidateKeys) {
+        const candidate = options.workspaceRootLookup?.(key)
+        if (candidate !== undefined && candidate.trim().length > 0 && isAbsolute(candidate)) {
+          resolved = candidate
+          break
+        }
+      }
+      if (resolved === undefined) {
+        return {
+          content: [{ type: 'text', text: 'apply_edits: the session workspace root is unknown; refusing to write. Set DSH_AGY_ALLOW_OUTSIDE_CWD=1 to disable the workspace boundary.' }],
+          isError: true,
+        }
+      }
+      workspaceRoot = resolved
+    }
     try {
-      const result = await dispatchBatchTool(name, args)
+      const result = await dispatchBatchTool(name, args, workspaceRoot)
       return {
         content: [{ type: 'text', text: filterToolOutput(JSON.stringify(result, null, 2)) }],
         isError: false,

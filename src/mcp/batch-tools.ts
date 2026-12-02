@@ -6,10 +6,13 @@
  * no imports from the parallel-line files (process.ts / errors.ts /
  * output-filter.ts / bridge.ts).
  */
-import { readFile, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { McpToolDescriptor } from './protocol.js'
 
 type Eol = '\r\n' | '\n'
+
+type VerifyCheck = NonNullable<ApplyEditsArgs['verify']>[number]
 
 /** One edit: replace every match of `pattern` in `file` with `replacement`. */
 export interface BatchEdit {
@@ -50,6 +53,86 @@ export interface ReadSlicesResult {
 
 function fail(message: string): never {
   throw new Error(`apply_edits: ${message}`)
+}
+
+/** Env switch that restores the pre-boundary behaviour of `apply_edits`. */
+export const ALLOW_OUTSIDE_CWD_ENV = 'DSH_AGY_ALLOW_OUTSIDE_CWD'
+
+/**
+ * The escape hatch is an explicit opt-in: only the literal `1` turns it on, so
+ * an empty value, `0`, or `true` cannot silently widen the write boundary.
+ */
+export function isOutsideCwdAllowed(): boolean {
+  return process.env[ALLOW_OUTSIDE_CWD_ENV] === '1'
+}
+
+function outsideWorkspaceMessage(file: string): string {
+  return `path escapes the workspace: "${file}"`
+}
+
+/** `realpath` that falls back to the input when the path cannot be resolved. */
+async function realpathOrSelf(target: string): Promise<string> {
+  try {
+    return await realpath(target)
+  } catch {
+    return target
+  }
+}
+
+/**
+ * Canonical form of a target: the realpath of the deepest existing ancestor
+ * with the not-yet-existing tail re-joined. `lstat` finds that ancestor
+ * without following links, `realpath` resolves the links on the way, so a
+ * symlink or junction that leaves the workspace shows up in the result even
+ * when the leaf file has not been created yet.
+ */
+async function canonicalTarget(target: string): Promise<string> {
+  const tail: string[] = []
+  let current = target
+  for (;;) {
+    let exists = true
+    try {
+      await lstat(current)
+    } catch {
+      exists = false
+    }
+    if (exists) {
+      const real = await realpathOrSelf(current)
+      return tail.length === 0 ? real : resolve(real, ...tail)
+    }
+    const parent = dirname(current)
+    if (parent === current) return target
+    tail.unshift(basename(current))
+    current = parent
+  }
+}
+
+function escapesBase(base: string, target: string): boolean {
+  const rel = relative(base, target)
+  return rel.length === 0 || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+}
+
+/**
+ * Reject every target that lands outside `workspaceRoot`, lexically and after
+ * resolving symlinks. Runs before any file is read, so a rejected batch leaves
+ * the tree untouched.
+ */
+interface WorkspaceTarget {
+  /** The path exactly as the caller wrote it; it is what the message quotes. */
+  readonly raw: string
+  /** The same path resolved against the workspace root. */
+  readonly resolved: string
+}
+
+async function assertWithinWorkspace(targets: readonly WorkspaceTarget[], workspaceRoot: string): Promise<void> {
+  if (!isAbsolute(workspaceRoot)) fail(`workspace root is not absolute: "${workspaceRoot}"`)
+  const base = resolve(workspaceRoot)
+  const realBase = await realpathOrSelf(base)
+  for (const target of targets) {
+    if (escapesBase(base, target.resolved)) fail(outsideWorkspaceMessage(target.raw))
+    const canonical = await canonicalTarget(target.resolved)
+    if (escapesBase(realBase, canonical)) fail(outsideWorkspaceMessage(target.raw))
+  }
 }
 
 interface DecodedFile {
@@ -152,14 +235,36 @@ function convertEol(text: string, eol: Eol): string {
  * including mixed CRLF/LF line endings — is preserved. The EOL used inside a
  * rewritten span follows the file's own majority around the edit.
  */
-export async function applyEdits(args: ApplyEditsArgs): Promise<ApplyEditsResult> {
-  const edits = args?.edits ?? []
-  if (!Array.isArray(edits) || edits.length === 0) fail('edits must be a non-empty array')
+export async function applyEdits(args: ApplyEditsArgs, workspaceRoot?: string): Promise<ApplyEditsResult> {
+  const rawEdits: readonly BatchEdit[] = args?.edits ?? []
+  if (!Array.isArray(rawEdits) || rawEdits.length === 0) fail('edits must be a non-empty array')
+  for (const edit of rawEdits) {
+    if (typeof edit?.file !== 'string' || edit.file.length === 0) fail('every edit needs a file')
+  }
+  const rawVerify: readonly VerifyCheck[] = [...(args.verify ?? [])]
+
+  // Workspace boundary. A bounded call resolves every relative path against
+  // the workspace root, so the guard and the actual read/write share one base:
+  // readFile/writeFile would otherwise resolve against process.cwd(). A direct
+  // call without a workspace root keeps the unbounded behaviour. The check runs
+  // before the first read, so a rejected batch writes nothing.
+  let edits: readonly BatchEdit[] = rawEdits
+  let verify: readonly VerifyCheck[] = rawVerify
+  if (workspaceRoot !== undefined && !isOutsideCwdAllowed()) {
+    if (!isAbsolute(workspaceRoot)) fail(`workspace root is not absolute: "${workspaceRoot}"`)
+    const base = resolve(workspaceRoot)
+    const resolvedByRaw = new Map<string, string>()
+    for (const raw of [...rawEdits.map(edit => edit.file), ...rawVerify.map(check => (typeof check?.file === 'string' ? check.file : ''))]) {
+      if (raw.length > 0 && !resolvedByRaw.has(raw)) resolvedByRaw.set(raw, resolve(base, raw))
+    }
+    await assertWithinWorkspace([...resolvedByRaw].map(([raw, resolved]) => ({ raw, resolved })), base)
+    edits = rawEdits.map(edit => ({ ...edit, file: resolvedByRaw.get(edit.file) as string }))
+    verify = rawVerify.map(check => (typeof check?.file === 'string' ? { ...check, file: resolvedByRaw.get(check.file) as string } : check))
+  }
 
   // Deduplicate files, read each once (concurrently).
   const files: string[] = []
   for (const edit of edits) {
-    if (typeof edit?.file !== 'string' || edit.file.length === 0) fail('every edit needs a file')
     if (!files.includes(edit.file)) files.push(edit.file)
   }
   const decoded = new Map<string, DecodedFile>()
@@ -232,7 +337,7 @@ export async function applyEdits(args: ApplyEditsArgs): Promise<ApplyEditsResult
   }
 
   // Optional inline verification against the in-memory result.
-  for (const check of args.verify ?? []) {
+  for (const check of verify) {
     if (typeof check?.file !== 'string') fail('every verify entry needs a file')
     const content = decoded.get(check.file)
     if (content === undefined) fail(`verify targets "${check.file}" which no edit touches`)
@@ -313,7 +418,7 @@ const VERIFY_ITEM_SCHEMA: Record<string, unknown> = objectSchema({
 export const BATCH_TOOL_DESCRIPTORS: readonly McpToolDescriptor[] = Object.freeze([
   {
     name: 'apply_edits',
-    description: 'Apply multiple regex edits across files transactionally: all edits run in memory and files are written only if every edit and optional verify succeeds; any failure writes nothing.',
+    description: 'Apply multiple regex edits across files transactionally: all edits run in memory and files are written only if every edit and optional verify succeeds; any failure writes nothing. Paths must stay inside the session workspace (symlinks resolved); DSH_AGY_ALLOW_OUTSIDE_CWD=1 disables that boundary.',
     inputSchema: objectSchema({
       edits: { type: 'array', items: EDIT_ITEM_SCHEMA, description: 'Edits applied in order; same-file edits chain in memory.' },
       verify: { type: 'array', items: VERIFY_ITEM_SCHEMA, description: 'Optional assertions checked against the in-memory result before writing.' },
@@ -338,8 +443,8 @@ export const BATCH_TOOL_DESCRIPTORS: readonly McpToolDescriptor[] = Object.freez
 ])
 
 /** Single contract entry point used by the bridge layer. */
-export async function dispatchBatchTool(name: string, args: unknown): Promise<unknown> {
-  if (name === 'apply_edits') return applyEdits(args as ApplyEditsArgs)
+export async function dispatchBatchTool(name: string, args: unknown, workspaceRoot?: string): Promise<unknown> {
+  if (name === 'apply_edits') return applyEdits(args as ApplyEditsArgs, workspaceRoot ?? undefined)
   if (name === 'read_slices') return readSlices(args as ReadSlicesArgs)
   throw new Error(`unknown batch tool "${name}"`)
 }

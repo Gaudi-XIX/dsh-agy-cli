@@ -37,7 +37,7 @@ test('applyEdits is transactional: a zero-match edit writes nothing (AC1)', asyn
         { file: fileB, pattern: 'beta', replacement: 'BETA' },
         { file: fileA, pattern: 'no-such-marker', replacement: 'x' },
       ],
-    }),
+    }, dir),
   )
 
   // Both files must be byte-identical to their pre-call content.
@@ -50,7 +50,7 @@ test('applyEdits rejects an invalid regex without writing any file', async () =>
   const file = join(dir, 'c.txt')
   const original = 'keep me\n'
   await writeFile(file, original, 'utf8')
-  await assert.rejects(applyEdits({ edits: [{ file, pattern: '([unbalanced', replacement: 'x' }] }))
+  await assert.rejects(applyEdits({ edits: [{ file, pattern: '([unbalanced', replacement: 'x' }] }, dir))
   assert.equal(await readFile(file, 'utf8'), original)
 })
 
@@ -63,7 +63,7 @@ test('applyEdits verifies against in-memory content and rolls back nothing', asy
     applyEdits({
       edits: [{ file, pattern: 'hello', replacement: 'goodbye' }],
       verify: [{ file, mustContain: 'expected-but-missing' }],
-    }),
+    }, dir),
   )
   assert.equal(await readFile(file, 'utf8'), original)
 })
@@ -82,7 +82,7 @@ test('applyEdits applies all edits and reports replacedCounts (AC2)', async () =
       // Second edit on the same file chains onto the first's result.
       { file: fileA, pattern: '^one', flags: 'gm', replacement: 'ONE' },
     ],
-  })
+  }, dir)
 
   assert.deepEqual(result.files, [fileA, fileB])
   assert.deepEqual(result.replacedCounts, { [fileA]: 3, [fileB]: 2 })
@@ -92,7 +92,7 @@ test('applyEdits applies all edits and reports replacedCounts (AC2)', async () =
 
 test('applyEdits fails when a target file does not exist', async () => {
   await assert.rejects(
-    applyEdits({ edits: [{ file: join(tmpdir(), 'definitely-missing-batch-tools.txt'), pattern: 'a', replacement: 'b' }] }),
+    applyEdits({ edits: [{ file: join(tmpdir(), 'definitely-missing-batch-tools.txt'), pattern: 'a', replacement: 'b' }] }, tmpdir()),
   )
 })
 
@@ -211,7 +211,7 @@ test('dispatchBatchTool routes both tool names and rejects unknown ones', async 
   const dir = await tempDir()
   const file = join(dir, 'routed.txt')
   await writeFile(file, 'x\n', 'utf8')
-  const applied = await dispatchBatchTool('apply_edits', { edits: [{ file, pattern: 'x', replacement: 'y' }] })
+  const applied = await dispatchBatchTool('apply_edits', { edits: [{ file, pattern: 'x', replacement: 'y' }] }, dir)
   assert.deepEqual(applied.replacedCounts, { [file]: 1 })
   const sliced = await dispatchBatchTool('read_slices', { file, slices: [{ start: 1, end: 1 }] })
   assert.deepEqual(sliced.slices[0].text, 'y')

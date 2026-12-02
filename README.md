@@ -56,7 +56,7 @@
 ### 维度四 · 深度加固（人有我优）
 
 - **首轮只下发最小必要工具（动态按需投影）**：默认仅向模型暴露基础终端、文件读写工具及轻量发现入口 `dsh_discover_tools`，将全量 Schema 的上万 Token 占用压缩至极小集合；当任务需要额外能力时，模型自行按关键词检索并挂载对应工具到当前会话（`src/mcp/tool-projection.ts`、`src/mcp/bridge.ts`）。
-- **复合批处理工具与事务写盘**：`apply_edits` 在内存中先做全量匹配预检（All-or-Nothing），全部命中才统一落盘，任意一处失败则 0 文件修改，彻底杜绝半成品脏工作区；`read_slices` 支持按行区间批量切片与顶层符号大纲提取，压降大文件读取轮次与上下文开销（`src/mcp/batch-tools.ts`）。
+- **复合批处理工具与事务写盘**：`apply_edits` 在内存中先做全量匹配预检（All-or-Nothing），全部命中才统一落盘，任意一处失败则 0 文件修改，彻底杜绝半成品脏工作区；`read_slices` 支持按行区间批量切片与顶层符号大纲提取，压降大文件读取轮次与上下文开销（`src/mcp/batch-tools.ts`）。写盘目标另受会话工作区边界约束：目标路径（含软链接解析后的真实路径）必须落在会话工作区内，越界即整体拒绝且 0 文件修改；显式设置 `DSH_AGY_ALLOW_OUTSIDE_CWD=1` 可关闭该边界。
 - **8.8KB 输出安全折叠与 ANSI 清洗**：主动将单次工具返回折叠在 8800 字节内（保留首尾关键内容），避开上游 CLI 超过 10KB 强制落盘临时文件并迫使模型二次读取的额外开销；同步清洗 ANSI 颜色控制符与 `\r` 进度条刷新噪音（`src/mcp/output-filter.ts`）。
 - **历史长输出自适应折叠与脱敏清洗**：超过 `toolResultFoldThresholdBytes`（默认 2048 字节）的历史工具结果折成首尾摘要；`promptCloak` 对敏感模式做温和脱敏以提升长程稳定性（`src/provider/prompt-budget.ts`、`src/provider/prompt-cloak.ts`）。
 - **流式防回滚状态机**：默认 `stdinMode: 'hold'` 保持管道直到收到终止 `result` 帧，避免过早 EOF 触发官方 `store manager` 取消已输出的生成内容。
@@ -68,7 +68,7 @@
 
 1. **进程看门狗（180s 超时 + 树杀优雅终止）**：`src/agy/process.ts` 默认设置 `DEFAULT_WATCHDOG_MS = 180_000`（未显式配置更长 `timeoutMs` 时生效），到期先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。
 2. **本地免登录配额统计（`npm run quota`）**：`src/quota/`（`discovery.ts`、`summary.ts`）配合 `scripts/check-quota.mjs` 实现无浏览器查额，自动扫描日志端口与进程 `csrf_token` 并通过本地 ConnectRPC 读取各模型剩余配额与重置倒计时。
-3. **批处理工具真接线（`apply_edits` / `read_slices`）**：批处理工具从原先仅在 Schema 投影层可见，已在 `src/mcp/bridge.ts` 接入真实调度执行路径，大模型可直接在单轮完成多文件原子替换或切片读取。
+3. **批处理工具真接线（`apply_edits` / `read_slices`）**：批处理工具从原先仅在 Schema 投影层可见，已在 `src/mcp/bridge.ts` 接入真实调度执行路径，大模型可直接在单轮完成多文件原子替换或切片读取。本地执行受会话工作区写边界约束：取不到会话工作区时 fail-closed 拒写（不进入批处理入口），越界目标整体拒绝；显式设置 `DSH_AGY_ALLOW_OUTSIDE_CWD=1` 可关闭该边界。
 4. **全链路 transport 遥测禁用**：不仅主路径 `runProcess`，`experimental-transport.ts` 与 `persistent-transport.ts` 在 spawn 子进程时均强制注入 `DO_NOT_TRACK=1`、`ANTIGRAVITY_DISABLE_TELEMETRY=1`、`GOOGLE_CLOUD_DISABLE_TELEMETRY=1`、`DISABLE_TELEMETRY=1`，彻底根除断网时 Clearcut 每 5 秒重试风暴，并在启动失败时附着 `spawnStderrDetail`。
 5. **`dsh_discover_tools` 搜索可发现性增强**：`DISCOVER_TOOLS_DESCRIPTOR` 描述更新为引导模型在能力受阻时自行以关键词检索宿主完整工具注册表并按名挂载，不点名具体工具名、不硬编码白名单。
 6. **`EMPTY_RESPONSE` 会话级一次性兜底**：发生无文本且无工具调用的 `EMPTY_RESPONSE` 时标记当前会话（5 分钟 TTL，上限 64 个会话），同会话下一次请求自动在提示词末尾追加一次性文本回复引导，不改动稳定前缀以保住缓存命中，避免重复空转。
