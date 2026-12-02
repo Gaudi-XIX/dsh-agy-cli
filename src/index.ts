@@ -170,6 +170,19 @@ export type {
 export type { ConfigType, ModelConfig, ToolPolicy }
 export interface Config extends ConfigType {}
 
+export function resolveSessionWorkspaceRoot(
+  context: { get(name: string): unknown },
+  sessionHandle: string,
+): string | undefined {
+  try {
+    const sessions = context.get('sessions') as DshSessionStoreLike | undefined
+    const cwd = sessions?.get(sessionHandle)?.header?.cwd
+    return typeof cwd === 'string' && cwd.trim().length > 0 ? cwd : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function resolveSettingsConfig(ctx: Context, config: ConfigType): ConfigType {
   // DSH 0.2.0 removed SettingsProvider.register(): the harness's SettingsForms
   // projects the plugin's exported `Config` schema automatically, and `config`
@@ -375,11 +388,8 @@ export function apply(ctx: Context, config: ConfigType): void {
           // The batch tool `apply_edits` writes files itself, so it needs the
           // session workspace. Read it per call: the sessions service mounts
           // asynchronously and a snapshot taken here can pin `undefined`.
-          workspaceRootLookup: (sessionHandle: string) => {
-            const sessions = ctx.get('sessions') as DshSessionStoreLike | undefined
-            const cwd = sessions?.get(sessionHandle)?.header?.cwd
-            return typeof cwd === 'string' && cwd.trim().length > 0 ? cwd : undefined
-          },
+          // A failing lookup is normalized to undefined by the helper.
+          workspaceRootLookup: (sessionHandle: string) => resolveSessionWorkspaceRoot(ctx, sessionHandle),
           ...((activeConfig.mcpToolAllowlist ?? []).length > 0 ? { toolAllowlist: activeConfig.mcpToolAllowlist } : {}),
           adaptiveBaseOnly: activeConfig.mcpAdaptiveBaseOnly ?? true,
           serverVersion: '0.0.0',
