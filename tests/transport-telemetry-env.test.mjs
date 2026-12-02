@@ -48,7 +48,8 @@ const COMMON_OPTIONS = {
   maxOutputBytes: 256 * 1024,
   maxStderrBytes: 8 * 1024,
   idleTtlMs: 5_000,
-  // Readiness pin = 3x the production default (15_000); see tests/agy-ready-timeout-single-source.test.mjs.
+  // Readiness pin: 3 x the production default (5_000 ms), i.e. 15_000 ms. The 3x decision is
+  // recorded in flow change 2026-12-02-fix-agy-test-ready-timeout-guard, design.md:47 (archived).
   readyTimeoutMs: DEFAULT_READY_TIMEOUT_MS * 3,
   shutdownTimeoutMs: 500,
   defaultRequestTimeoutMs: 2_000,

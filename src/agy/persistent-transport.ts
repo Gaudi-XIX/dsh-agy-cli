@@ -179,8 +179,10 @@ const DEFAULT_MAX_FRAME_BYTES = 256 * 1024
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1024
 const DEFAULT_IDLE_TTL_MS = 30_000
-// Readiness budget single source: the three transport tests pin readyTimeoutMs to 3x this value
-// (guard: tests/agy-ready-timeout-single-source.test.mjs).
+// Readiness budget single source: the production default. The three transport tests pin readyTimeoutMs
+// to 3 x this value (15_000 when this is 5_000). The 3x decision is recorded in flow change
+// 2026-12-02-fix-agy-test-ready-timeout-guard, design.md:47; the guard test asserts only
+// pin >= default (tests/agy-ready-timeout-single-source.test.mjs).
 export const DEFAULT_READY_TIMEOUT_MS = 5_000
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 1_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
