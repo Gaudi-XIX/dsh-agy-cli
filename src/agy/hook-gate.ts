@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dshHome } from '../dsh-home.js'
 
@@ -25,7 +26,14 @@ export class AgyHookGateError extends Error {
   }
 }
 
+let testHookGateSandboxDir: string | undefined
+
 export function hookGateSandboxDir(): string {
+  const testContext = process.env.NODE_TEST_CONTEXT
+  if (testContext !== undefined && testContext.trim().length > 0) {
+    testHookGateSandboxDir ??= mkdtempSync(join(tmpdir(), 'dsh-agy-hook-gate-'))
+    return testHookGateSandboxDir
+  }
   return join(dshHome(), 'agy-cli', 'sandbox-v1')
 }
 
