@@ -13,10 +13,11 @@
  * `sessionController.resolveAgent()`, because the DSH approval service denies
  * any call that has no agent to route through.
  */
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import {
   mountMcpEndpoint,
+  resolveMcpEndpointIdentity,
   type DshWebServerLike,
   type McpEndpoint,
   type McpEndpointIdentity,
@@ -211,10 +212,7 @@ function getSessionMountedTools(sessionHandle?: string): Set<string> {
 }
 
 export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<DshMcpBridge> {
-  const identity = options.identity ?? {
-    token: randomBytes(32).toString('hex'),
-    routeSegment: randomBytes(16).toString('hex'),
-  }
+  const identity = resolveMcpEndpointIdentity(options.identity)
   const inactive = (reason: string): DshMcpBridge => {
     options.logger?.(`dsh mcp bridge inactive: ${reason}`)
     return {
@@ -412,10 +410,7 @@ export async function acquireDshMcpBridge(
   const state = bridgeStateOf(root)
   let identity = state.identities.get(key)
   if (identity === undefined) {
-    identity = options.identity ?? {
-      token: randomBytes(32).toString('hex'),
-      routeSegment: randomBytes(16).toString('hex'),
-    }
+    identity = resolveMcpEndpointIdentity(options.identity)
     state.identities.set(key, identity)
   }
 

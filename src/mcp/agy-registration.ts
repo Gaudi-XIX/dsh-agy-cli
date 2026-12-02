@@ -147,6 +147,43 @@ function entryFor(entry: AgyMcpEntry): Record<string, unknown> {
   }
 }
 
+/** Upper bound on rename retries; the AGY writer only holds the file briefly. */
+export const RENAME_MAX_RETRIES = 12
+
+/** Base backoff: retry n waits RENAME_BACKOFF_MS * (n + 1). */
+export const RENAME_BACKOFF_MS = 40
+
+export interface RenameWithRetryDeps {
+  readonly renameImpl?: (from: string, to: string) => Promise<void>
+  readonly sleepImpl?: (ms: number) => Promise<void>
+}
+
+/**
+ * Rename with the bounded retry this module always used.
+ *
+ * Provenance of the two numbers: commit cc4b80f (2026-11-30) introduced both
+ * the loop and the comment that fresh temp files are briefly held open by
+ * AV/indexer on Windows. No measurement of that hold exists in this repo, so
+ * 12 tries and 40 ms are implementation-as-convention rather than observed
+ * data; the tests lock the behaviour so it cannot drift silently.
+ */
+export async function renameWithRetry(from: string, to: string, deps: RenameWithRetryDeps = {}): Promise<void> {
+  const renameImpl = deps.renameImpl ?? rename
+  const sleepImpl =
+    deps.sleepImpl ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await renameImpl(from, to)
+      break
+    } catch (error) {
+      // Fresh temp files are briefly held open by AV/indexer on Windows.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+      if (!transient || attempt >= RENAME_MAX_RETRIES) throw error
+      await sleepImpl(RENAME_BACKOFF_MS * (attempt + 1))
+    }
+  }
+}
 async function writeConfig(path: string, root: Record<string, unknown>): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const backup = `${path}.dsh-agy-cli.bak`
@@ -155,18 +192,7 @@ async function writeConfig(path: string, root: Record<string, unknown>): Promise
   }
   const temporary = `${path}.dsh-agy-cli.tmp`
   await writeFile(temporary, `${JSON.stringify(root, null, 2)}\n`, { encoding: 'utf8' })
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rename(temporary, path)
-      break
-    } catch (error) {
-      // Fresh temp files are briefly held open by AV/indexer on Windows.
-      const code = (error as NodeJS.ErrnoException | undefined)?.code
-      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
-      if (!transient || attempt >= 12) throw error
-      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
-    }
-  }
+  await renameWithRetry(temporary, path)
 }
 
 /**
