@@ -1122,7 +1122,8 @@ function readDefaultEffortOverride(): AgyReasoningEffort | undefined {
   const now = Date.now()
   if (now - __effortOverrideCacheForTest.at < EFFORT_OVERRIDE_TTL_MS) return __effortOverrideCacheForTest.value
   __effortOverrideCacheForTest.at = now
-  __effortOverrideCacheForTest.value = readAgyRuntimeOverrides()?.defaultEffort
+  const overrides = readAgyRuntimeOverrides() ?? {}
+  __effortOverrideCacheForTest.value = overrides.defaultEffort
   return __effortOverrideCacheForTest.value
 }
 
