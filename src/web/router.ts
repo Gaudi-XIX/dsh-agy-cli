@@ -1077,7 +1077,8 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           catalogError = error instanceof Error ? error.message : String(error)
         }
       }
-      const { visible } = resolveModelCatalog(configured, discoveredModels, readAgyRuntimeOverrides()?.defaultEffort)
+      const overrides = readAgyRuntimeOverrides() ?? {}
+      const { visible } = resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort)
       const identity = await readIdentityFromKeyring()
       const accountAlias = identity.email
         ? `${identity.name ? `${identity.name} ` : ''}(${identity.email})`
