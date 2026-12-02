@@ -22,7 +22,7 @@ test('bundled Agent presets expose separated tool capabilities', () => {
   // The MCP executor is the DSH-owned default: built-in tools are removed so
   // every action has to travel back through the DSH MCP server.
   assert.deepEqual(presets[1]?.tools, [])
-  assert.deepEqual(presets[2]?.tools, ['view_file'])
+  assert.deepEqual(presets[2]?.tools, ['read_file'])
   assert.deepEqual(presets[3]?.tools, ['find_by_name', 'grep_search', 'view_file', 'list_dir'])
   assert.deepEqual(presets[4]?.tools, [
     'find_by_name',

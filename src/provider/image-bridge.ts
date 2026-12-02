@@ -355,7 +355,7 @@ export async function prepareAgyPrompts(
   // history-only turn keeps its cached placeholders and must not be rejected.
   if (currentRefs.length > 0 && !bridgeOptions.agentCanViewFile) {
     throw new AgyImageBridgeError(
-      'Experimental image input requires the bundled image-view Agent with view_file',
+      'Experimental image input requires the bundled image-view Agent with read_file',
       'IMAGE_AGENT_UNSUPPORTED',
     )
   }

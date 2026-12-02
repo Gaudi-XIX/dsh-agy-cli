@@ -110,6 +110,7 @@ import {
   findMissingAgentTemplates,
   type MissingAgentTemplate,
 } from './agent-installer.js'
+import { hookGateAgentDir } from './agy/hook-gate.js'
 import { agentTemplatesForRequest } from './agent-presets.js'
 import {
   AGENT_PRESET_IDS,
@@ -295,7 +296,10 @@ export function apply(ctx: Context, config: ConfigType): void {
         })
         const missing = (await Promise.all(wanted.map(async entry => {
           if (entry.preset === undefined) return undefined
-          const absent = await findMissingAgentTemplates([entry.preset])
+          const directory = activeConfig.toolPolicy === 'dsh-owned' && entry.preset.id === 'image-view'
+            ? hookGateAgentDir()
+            : undefined
+          const absent = await findMissingAgentTemplates([entry.preset], directory)
           return absent.length === 0 ? undefined : absent[0]
         }))).filter((entry): entry is MissingAgentTemplate => entry !== undefined)
         if (cancelled || missing.length === 0) return

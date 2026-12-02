@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { dshHome } from '../dsh-home.js'
+
+const IMAGE_AGENT_TEMPLATE_PATH = fileURLToPath(new URL('../../agents/dsh-agy-image-view.md', import.meta.url))
 
 export const AGY_HOOK_GATE_FAILED = 'AGY_HOOK_GATE_FAILED'
 export const AGY_MCP_SERVER_NAME = 'dsh'
@@ -13,6 +16,7 @@ export interface AgyHookGateSandbox {
   readonly gateScriptPath: string
   readonly agentsMdPath: string
   readonly skillsJsonPath: string
+  readonly imageAgentPath: string
 }
 
 export class AgyHookGateError extends Error {
@@ -29,24 +33,51 @@ export function hookGateSandboxDir(): string {
   return join(dshHome(), 'agy-cli', 'sandbox-v1')
 }
 
+export function hookGateAgentDir(sandboxDir: string = hookGateSandboxDir()): string {
+  return join(sandboxDir, '.agents', 'agents')
+}
+
 function gateScriptSource(): string {
   return `#!/usr/bin/env node
 // DSH hook gate: deny-by-default PreToolUse gate for the AGY default agent.
-// Only MCP tool calls addressed to the DSH MCP server are allowed; every AGY
-// built-in tool (shell, file, browser, subagent) is denied. Any failure exits
-// non-zero so AGY treats the tool call as failed (fail closed).
+// MCP calls addressed to DSH are allowed. The image-view Agent may read only
+// the exact staged files named by this process's DSH_AGY_IMAGE_PATHS allowlist.
 import { appendFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { EOL } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const SERVER_NAME = ${JSON.stringify(AGY_MCP_SERVER_NAME)}
+const IMAGE_PATH_KEYS = { Path: true, FilePath: true, AbsolutePath: true, absolutePath: true, path: true, file_path: true, filePath: true }
 // Deny/allow audit trail next to the gate script; best-effort only, a logging
 // failure must never flip the gate's decision.
 const LOG_PATH = join(dirname(fileURLToPath(import.meta.url)), 'tool-gate.log')
 
 function respond(decision) {
   process.stdout.write(JSON.stringify(decision) + EOL)
+}
+function normalizedPath(value) {
+  const selected = resolve(value)
+  return process.platform === 'win32' ? selected.toLowerCase() : selected
+}
+function imagePathsOf(value, key, depth = 0, output = []) {
+  if (depth > 8 || value === null || value === undefined)
+    return output
+  if (typeof value === 'string') {
+    if (key !== undefined && IMAGE_PATH_KEYS[key] === true)
+      output.push(value)
+    return output
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value)
+      imagePathsOf(entry, undefined, depth + 1, output)
+    return output
+  }
+  if (typeof value === 'object') {
+    for (const [childKey, child] of Object.entries(value))
+      imagePathsOf(child, childKey, depth + 1, output)
+  }
+  return output
 }
 
 try {
@@ -59,14 +90,29 @@ try {
   })
   const payload = JSON.parse(raw)
   const toolName = payload?.toolCall?.name
-  const serverName = payload?.toolCall?.args?.ServerName
+  const args = payload?.toolCall?.args
+  const serverName = args?.ServerName
   if (toolName === 'call_mcp_tool' && serverName === SERVER_NAME) {
     respond({ decision: 'allow' })
     process.exit(0)
   }
+  if (toolName === 'view_file' || toolName === 'read_file') {
+    let staged = []
+    try {
+      const parsed = JSON.parse(process.env.DSH_AGY_IMAGE_PATHS ?? '[]')
+      if (Array.isArray(parsed))
+        staged = parsed.filter(value => typeof value === 'string')
+    } catch {}
+    const allowed = new Set(staged.map(normalizedPath))
+    const candidates = imagePathsOf(args)
+    if (candidates.length > 0 && candidates.every(candidate => allowed.has(normalizedPath(candidate)))) {
+      respond({ decision: 'allow' })
+      process.exit(0)
+    }
+  }
   respond({
     decision: 'deny',
-    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (call_mcp_tool with ServerName "' + SERVER_NAME + '") instead of "' + String(toolName ?? 'unknown') + '".',
+    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (call_mcp_tool with ServerName "' + SERVER_NAME + '") instead of "' + String(toolName ?? 'unknown') + '". Image read_file/view_file calls must name an image staged for this request.',
   })
   try {
     appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), decision: 'deny', tool: String(toolName ?? 'unknown') }) + EOL)
@@ -83,7 +129,8 @@ const BRIDGE_AGENTS_MD = `# DSH bridge notice
 
 This session runs the default AGY agent without its built-in tools. There is no
 shell, no file editing, no browser and no subagent access here. A PreToolUse
-hook denies every built-in tool call.
+hook denies built-in tool calls, except read_file/view_file on exact image
+paths staged for an image-view turn.
 
 All real work happens through the tools of the DSH MCP server
 (call_mcp_tool with ServerName "dsh"), which run inside DSH's own permission
@@ -133,7 +180,9 @@ function writeIfChanged(path: string, content: string): void {
  */
 export function prepareHookGateSandboxSync(sandboxDir: string = hookGateSandboxDir()): AgyHookGateSandbox {
   const hookDir = join(sandboxDir, '.agents', 'hook')
+  const agentDir = hookGateAgentDir(sandboxDir)
   mkdirSync(hookDir, { recursive: true })
+  mkdirSync(agentDir, { recursive: true })
   const sandbox: AgyHookGateSandbox = {
     sandboxDir,
     hooksJsonPath: join(sandboxDir, '.agents', 'hooks.json'),
@@ -141,12 +190,14 @@ export function prepareHookGateSandboxSync(sandboxDir: string = hookGateSandboxD
     gateScriptPath: join(hookDir, 'tool-gate.mjs'),
     agentsMdPath: join(sandboxDir, 'AGENTS.md'),
     skillsJsonPath: join(sandboxDir, '.agents', 'skills.json'),
+    imageAgentPath: join(agentDir, 'dsh-agy-image-view.md'),
   }
   writeIfChanged(sandbox.hooksJsonPath, hooksJsonSource(sandboxDir))
   writeIfChanged(sandbox.gateCmdPath, gateCmdSource())
   writeIfChanged(sandbox.gateScriptPath, gateScriptSource())
   writeIfChanged(sandbox.agentsMdPath, BRIDGE_AGENTS_MD)
   writeIfChanged(sandbox.skillsJsonPath, JSON.stringify({ entries: [] }) + '\n')
+  writeIfChanged(sandbox.imageAgentPath, readFileSync(IMAGE_AGENT_TEMPLATE_PATH, 'utf8'))
   return sandbox
 }
 
@@ -166,6 +217,9 @@ export function verifyHooksJsonParse(sandbox: AgyHookGateSandbox): void {
   }
   if (!existsSync(sandbox.gateCmdPath) || !existsSync(sandbox.gateScriptPath)) {
     throw new AgyHookGateError('hook gate scripts are missing from the sandbox', undefined)
+  }
+  if (!existsSync(sandbox.imageAgentPath)) {
+    throw new AgyHookGateError('image-view Agent template is missing from the sandbox', undefined)
   }
 }
 
