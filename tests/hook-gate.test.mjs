@@ -22,7 +22,7 @@ async function rmSandbox(parent) {
   await rm(parent, { recursive: true, force: true })
 }
 
-test('hook gate sandbox writes the five assets with the quoted .cmd wrapper', async () => {
+test('hook gate sandbox writes the six assets with the quoted .cmd wrapper', async () => {
   const { parent, sandbox } = await makeSandbox('plain-ws')
   try {
     const hooksJson = JSON.parse(await readFile(sandbox.hooksJsonPath, 'utf8'))
@@ -45,6 +45,10 @@ test('hook gate sandbox writes the five assets with the quoted .cmd wrapper', as
 
     const skills = JSON.parse(await readFile(sandbox.skillsJsonPath, 'utf8'))
     assert.deepEqual(skills, { entries: [] })
+
+    const imageAgent = await readFile(sandbox.imageAgentPath, 'utf8')
+    assert.match(imageAgent, /name: dsh-agy-image-view/)
+    assert.match(imageAgent, /read_file/)
 
     const agentsMd = await readFile(sandbox.agentsMdPath, 'utf8')
     assert.match(agentsMd, /call_mcp_tool/)

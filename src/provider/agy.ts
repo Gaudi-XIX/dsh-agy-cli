@@ -296,7 +296,16 @@ const DEFAULT_MAX_QUEUE = 32
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_EVENT_LINE_LENGTH = 1_048_576
-const IMAGE_TOOL_PATH_KEYS = new Set(['AbsolutePath', 'absolutePath', 'path', 'file_path', 'filePath'])
+const IMAGE_TOOL_PATH_KEYS: Record<string, true> = {
+  Path: true,
+  FilePath: true,
+  AbsolutePath: true,
+  absolutePath: true,
+  path: true,
+  file_path: true,
+  filePath: true,
+}
+const IMAGE_READ_TOOLS: Record<string, true> = { read_file: true, view_file: true }
 const IMAGE_TOOL_JSON_KEYS = new Set(['args', 'arguments', 'input', 'parameters', 'tool_input', 'toolInput'])
 
 // Defect mitigation (2026-11-25): AGY print mode soft-denies tool confirmations
@@ -335,7 +344,7 @@ function imageToolPathCandidates(event: AgyJsonEvent): string[] {
   const visit = (value: unknown, key: string | undefined, depth: number): void => {
     if (depth > 8) return
     if (typeof value === 'string') {
-      if (key !== undefined && IMAGE_TOOL_PATH_KEYS.has(key)) {
+      if (key !== undefined && IMAGE_TOOL_PATH_KEYS[key] === true) {
         candidates.push(unwrapToolPath(value))
         return
       }
@@ -384,14 +393,16 @@ function isAllowedImageToolEvent(
   prepared: PreparedAgyPrompts,
   imageRuntime: AgyAgentRuntime | undefined,
 ): boolean {
+  // History-only turns use the default Agent but may still open an exact cached
+  // image path. Current image turns additionally require the dedicated preset.
+  if (!prepared.bridgeActive) return false
   if (
-    !prepared.bridgeActive
-    || imageRuntime?.agentPreset !== 'image-view'
-    || imageRuntime.agent !== 'dsh-agy-image-view'
+    imageRuntime !== undefined
+    && (imageRuntime.agentPreset !== 'image-view' || imageRuntime.agent !== 'dsh-agy-image-view')
   ) return false
 
   const toolName = toolNameOf(event)
-  if (toolName !== undefined && toolName !== 'view_file') return false
+  if (toolName !== undefined && IMAGE_READ_TOOLS[toolName] !== true) return false
   if (toolName === undefined && event.event !== 'tool_result') return false
 
   const candidates = imageToolPathCandidates(event)
@@ -677,7 +688,7 @@ function resolveAgyAgentRuntime(config: Config, toolPolicy: ToolPolicy): AgyAgen
     // the hook gate sandbox, not by an agent template.
     agent: dshOwned ? undefined : (preset?.agentName ?? config.agent ?? DEFAULT_AGENT),
     agentPreset: preset?.id,
-    agentCanViewFile: preset?.tools.includes('view_file') === true,
+    agentCanViewFile: preset?.tools.some(tool => IMAGE_READ_TOOLS[tool] === true) === true,
     workspaceRoot,
     addDirs: workspaceRoot === undefined ? undefined : [workspaceRoot],
     mode: preset?.mode,
@@ -2529,6 +2540,7 @@ export class AgyAdapter extends LlmAdapter {
         ? { cwd: this.sandboxDir }
         : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
       ...(addDirs.length === 0 ? {} : { addDirs }),
+      ...(prepared.imagePaths.length === 0 ? {} : { env: { DSH_AGY_IMAGE_PATHS: JSON.stringify(prepared.imagePaths) } }),
       ...(requestMode === undefined ? {} : { mode: requestMode }),
       ...(requestDisableSlashCommands === undefined ? {} : { disableSlashCommands: requestDisableSlashCommands }),
     }
