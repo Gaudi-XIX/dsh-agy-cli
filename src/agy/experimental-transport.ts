@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { IdleControlBinding } from './idle-gate.js'
 import { buildAgyChildEnv } from './child-env.js'
+import { DEFAULT_READY_TIMEOUT_MS } from './persistent-transport.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
 import { randomUUID } from 'node:crypto'
 
@@ -150,7 +151,6 @@ const DEFAULT_MAX_FRAME_BYTES = 256 * 1024
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1024
 const DEFAULT_IDLE_TTL_MS = 30_000
-const DEFAULT_READY_TIMEOUT_MS = 5_000
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 1_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 
