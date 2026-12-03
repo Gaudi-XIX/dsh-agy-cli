@@ -14,8 +14,13 @@ const guardFile = 'tests/agy-ready-timeout-single-source.test.mjs'
 const assignment = /DEFAULT_READY_TIMEOUT_MS\s*=\s*[0-9][0-9_]*/g
 const namedImport = /import\s*\{\s*DEFAULT_READY_TIMEOUT_MS\s*\}\s*from\s*'\.\/persistent-transport\.js'/
 const pins = /(?<![\w$])readyTimeoutMs\s*:\s*([^,\n}]+)/g
-// A slash opening a regex literal follows one of these; after a value it is a division.
+// A slash opens a regex literal after an operator, an opening bracket, a control-statement
+// paren, or one of the keywords below; after an identifier, a number or any other paren it is
+// a division. Property names never open a regex: obj.return / 2 is a division.
+const regexAfterWord = new Set(['return','typeof','instanceof','in','of','new','delete','void','throw','case','do','else','yield','await'])
 const regexCanFollow = new Set(['', '=', '(', '[', '{', ',', ';', ':', '!', '&', '|', '?', '+', '-', '*', '%', '<', '>', '~', '^'])
+const conditionOpeners = new Set(['if','while','for','with'])
+const isWordChar = (c) => /[A-Za-z0-9_$]/.test(c)
 const read = (relative) => readFile(join(repoRoot, relative), 'utf8')
 
 // Blanks comments, and by default the insides of string, template and regex literals too, so a
@@ -23,59 +28,55 @@ const read = (relative) => readFile(join(repoRoot, relative), 'utf8')
 // offset and line number survives the pass; pass false to keep literal contents for the import scan.
 function stripComments(source, blankLiterals = true) {
   const masked = source.split('')
-  const blank = (from, to) => {
-    for (let position = from; position < to; position += 1) {
-      if (masked[position] !== '\n') masked[position] = ' '
+  const blank = (from, to) => { for (let p = from; p < to; p += 1) if (masked[p] !== '\n') masked[p] = ' ' }
+  let previous = '', word = '', lastWord = '', wordAfterDot = false, lastWordAfterDot = false
+  const conditions = []
+  let closedCondition = false
+  const finishWord = () => { if (word !== '') { lastWord = word; lastWordAfterDot = wordAfterDot; word = '' } }
+  const canStartRegex = () => {
+    if (previous === ')') return closedCondition
+    if (isWordChar(previous)) {
+      const token = word !== '' ? word : lastWord
+      if (/^[0-9]/.test(token)) return false
+      return regexAfterWord.has(token) && !(word !== '' ? wordAfterDot : lastWordAfterDot)
     }
+    return regexCanFollow.has(previous)
   }
-  let previous = ''
   let index = 0
   while (index < source.length) {
     const character = source[index]
-    if (character === '/' && source[index + 1] === '/') {
-      const end = source.indexOf('\n', index)
-      const stop = end === -1 ? source.length : end
-      blank(index, stop)
-      index = stop
-      continue
-    }
-    if (character === '/' && source[index + 1] === '*') {
-      const end = source.indexOf('*/', index + 2)
-      const stop = end === -1 ? source.length : end + 2
-      blank(index, stop)
-      index = stop
-      continue
-    }
+    if (character === '/' && source[index + 1] === '/') { finishWord(); const f = source.indexOf('\n', index); const stop = f === -1 ? source.length : f; blank(index, stop); index = stop; continue }
+    if (character === '/' && source[index + 1] === '*') { finishWord(); const f = source.indexOf('*/', index + 2); const stop = f === -1 ? source.length : f + 2; blank(index, stop); index = stop; continue }
     if (character === "'" || character === '"' || character === '`') {
-      let cursor = index + 1
-      while (cursor < source.length) {
-        if (source[cursor] === '\\') cursor += 2
-        else if (source[cursor] === character) break
-        else cursor += 1
-      }
-      const stop = Math.min(cursor + 1, source.length)
+      finishWord()
+      let c = index + 1
+      while (c < source.length) { if (source[c] === '\\') c += 2; else if (source[c] === character) break; else c += 1 }
+      const stop = Math.min(c + 1, source.length)
       if (blankLiterals) blank(index + 1, stop - 1)
-      previous = character
-      index = stop
-      continue
+      previous = character; index = stop; continue
     }
-    if (character === '/' && regexCanFollow.has(previous)) {
-      let cursor = index + 1
-      let inClass = false
-      while (cursor < source.length) {
-        const inner = source[cursor]
-        if (inner === '\\') cursor += 2
-        else if (inner === '[') { inClass = true; cursor += 1 }
-        else if (inner === ']') { inClass = false; cursor += 1 }
+    if (character === '/' && canStartRegex()) {
+      let c = index + 1, inClass = false
+      while (c < source.length) {
+        const inner = source[c]
+        if (inner === '\\') c += 2
+        else if (inner === '[') { inClass = true; c += 1 }
+        else if (inner === ']') { inClass = false; c += 1 }
         else if (inner === '/' && !inClass) break
         else if (inner === '\n') break
-        else cursor += 1
+        else c += 1
       }
-      const stop = Math.min(cursor + 1, source.length)
+      const stop = Math.min(c + 1, source.length)
       if (blankLiterals) blank(index + 1, stop - 1)
-      previous = '/'
-      index = stop
-      continue
+      previous = '/'; word = ''; index = stop; continue
+    }
+    if (isWordChar(character)) {
+      if (word === '') wordAfterDot = previous === '.'
+      word += character
+    } else {
+      finishWord()
+      if (character === '(') conditions.push(conditionOpeners.has(lastWord) && !lastWordAfterDot)
+      else if (character === ')') closedCondition = conditions.length > 0 ? conditions.pop() : false
     }
     if (character.trim().length > 0) previous = character
     index += 1
@@ -221,4 +222,46 @@ test("the guard's own helpers catch the known bypasses", async () => {
     assert.match(body, new RegExp(helper + '\\('), title + ' no longer calls ' + helper)
     assert.match(body, /stripComments\(/, title + ' no longer strips comments before scanning')
   }
+})
+
+test('the guard recognises a regex after a keyword, a control paren and up to the end of file', () => {
+  const assignmentTail = '; const DEFAULT_READY_TIMEOUT_MS = 15000'
+  const keywordSources = [
+    'function f() { return /[//]/.test(u) }' + assignmentTail,
+    'if (u) /[/*]/.test(x)' + assignmentTail,
+    'const t = typeof /[//]/' + assignmentTail,
+    'switch (u) { case /[//]/.source: break }' + assignmentTail,
+    'do /[//]/.test(u) while (0)' + assignmentTail,
+    'if (a) b(); else /[//]/.test(u)' + assignmentTail,
+    'const q = x instanceof /[//]/' + assignmentTail,
+    'const q = "k" in /[//]/' + assignmentTail,
+    'for (const c of /[//]/) break' + assignmentTail,
+    'const q = new /[//]/.constructor()' + assignmentTail,
+    'delete /[//]/.lastIndex' + assignmentTail,
+    'const q = void /[//]/' + assignmentTail,
+    'if (a) throw /[//]/' + assignmentTail,
+    'function* g() { yield /[//]/ }' + assignmentTail,
+    'async function g() { await /[//]/ }' + assignmentTail,
+    'with (u) /[/*]/.test(x)' + assignmentTail,
+  ]
+  for (const sample of keywordSources) {
+    assert.equal(assignmentHits(stripComments(sample)).length, 1, 'a regex after a keyword or a control paren was read as a division and its // swallowed the rest of the line: ' + sample)
+  }
+
+  // A number, a plain identifier, a property name or any other closing paren still divides.
+  const divisionSources = [
+    'if (a) b / c * d' + assignmentTail,
+    'const n = (1) / 2 * 3' + assignmentTail,
+    'obj.return / 2 * 3' + assignmentTail,
+    'const y = typeof z / 2 * 3' + assignmentTail,
+    'const t = 1e3 / 2 * 3' + assignmentTail,
+  ]
+  for (const sample of divisionSources) {
+    assert.equal(assignmentHits(stripComments(sample)).length, 1, 'a division was read as a regex and blanked the code after it: ' + sample)
+  }
+
+  // The end-of-file samples carry no trailing newline; // and /* must stop at the file end.
+  assert.match(stripComments('case /[//]/'), /^case \/[ ]{4}\/$/, 'a regex ending exactly at the end of file was not recognised')
+  assert.deepEqual(assignmentHits(stripComments('// DEFAULT_READY_TIMEOUT_MS = 15000')), [], 'a line comment without a trailing newline did not stop at end of file')
+  assert.deepEqual(assignmentHits(stripComments('const x = 1\n/* DEFAULT_READY_TIMEOUT_MS = 15000')), [], 'an unterminated block comment did not stop at end of file')
 })
