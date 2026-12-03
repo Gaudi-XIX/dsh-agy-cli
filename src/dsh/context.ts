@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, parse } from 'node:path'
 import {
@@ -79,6 +80,20 @@ export type DshApprovalPolicy = 'ask' | 'never'
 export type DshPermissionPreset = DshSandboxMode | 'unknown'
 export type DshServiceAvailability = 'available' | 'missing'
 
+/** Caller-supplied session id shape, reported without the id itself. */
+export type DshSessionIdForm = 'uuid' | 'session-uuid' | 'other' | 'empty'
+
+/** Which normalized candidate matched a registry key. */
+export type DshSessionMatchForm = 'raw' | 'trimmed' | 'stripped-prefix' | 'added-prefix'
+
+/** Redacted lookup evidence carried by a DshContextError; never the plaintext id. */
+export interface DshSessionLookupDiagnostic {
+  readonly requestedFingerprint: string
+  readonly requestedIdForm: DshSessionIdForm
+  readonly candidateCount: number
+  readonly matchedForm: DshSessionMatchForm | null
+}
+
 export interface DshContextDiagnostic {
   readonly schemaVersion: 1
   readonly requested: boolean
@@ -151,14 +166,94 @@ const ERROR_MESSAGES: Readonly<Record<DshContextErrorCode, string>> = {
   [DSH_WORKSPACE_UNAVAILABLE_CODE]: 'DSH workspace service is unavailable',
 }
 
+/** Same formula as src/agy/log.ts fingerprint(): sha256 hex, first 16 chars. */
+export function fingerprintSessionId(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16)
+}
+
+const SESSION_ID_FORM = /^[0-9a-f-]{36}$/
+const SESSION_PREFIX_FORM = /^session-[0-9a-f-]{36}$/
+
+export function sessionIdForm(value: string): DshSessionIdForm {
+  if (value.length === 0) return 'empty'
+  if (SESSION_PREFIX_FORM.test(value)) return 'session-uuid'
+  if (SESSION_ID_FORM.test(value)) return 'uuid'
+  return 'other'
+}
+
+export interface DshSessionCandidate {
+  readonly id: string
+  readonly form: DshSessionMatchForm
+}
+
+/** Deterministic, deduplicated candidate ids: raw, trimmed, prefix-stripped, prefix-added. */
+export function sessionIdCandidates(requestedId: string): readonly DshSessionCandidate[] {
+  const candidates: DshSessionCandidate[] = []
+  const seen = new Set<string>()
+  const push = (id: string, form: DshSessionMatchForm): void => {
+    if (id.length === 0 || seen.has(id)) return
+    seen.add(id)
+    candidates.push({ id, form })
+  }
+  push(requestedId, 'raw')
+  push(requestedId.trim(), 'trimmed')
+  if (requestedId.startsWith('session-')) push(requestedId.slice('session-'.length), 'stripped-prefix')
+  push('session-' + requestedId, 'added-prefix')
+  return candidates
+}
+
+export interface DshSessionResolution {
+  readonly session: DshSessionLike | undefined
+  readonly matchedId: string | undefined
+  readonly matchedForm: DshSessionMatchForm | null
+  readonly candidates: readonly DshSessionCandidate[]
+  /** Distinct session objects found: 1 is unambiguous, 0 is a miss, >1 is an ambiguous id. */
+  readonly hitCount: number
+}
+
+export function resolveSessionCandidate(
+  sessions: DshSessionStoreLike,
+  requestedId: string,
+): DshSessionResolution {
+  const candidates = sessionIdCandidates(requestedId)
+  const direct = candidates[0]
+  if (direct !== undefined) {
+    // Normalization only rescues a miss: when the caller's own id is a
+    // registry key, that key is the answer and no other spelling is probed.
+    const found = sessions.get(direct.id)
+    if (found !== undefined) {
+      return { session: found, matchedId: direct.id, matchedForm: direct.form, candidates, hitCount: 1 }
+    }
+  }
+  const hits: Array<{ id: string; form: DshSessionMatchForm; session: DshSessionLike }> = []
+  for (const candidate of candidates.slice(1)) {
+    const found = sessions.get(candidate.id)
+    if (found === undefined) continue
+    // Two spellings of the same session are not an ambiguity; two different
+    // session objects are, and the caller must fail closed on those.
+    if (hits.some(hit => hit.session === found)) continue
+    hits.push({ id: candidate.id, form: candidate.form, session: found })
+  }
+  const hit = hits[0]
+  return {
+    session: hit?.session,
+    matchedId: hit?.id,
+    matchedForm: hit?.form ?? null,
+    candidates,
+    hitCount: hits.length,
+  }
+}
+
 /** Stable, path-redacted error at the DSH capability boundary. */
 export class DshContextError extends Error {
   readonly code: DshContextErrorCode
+  readonly lookup?: DshSessionLookupDiagnostic
 
-  constructor(code: DshContextErrorCode) {
+  constructor(code: DshContextErrorCode, lookup?: DshSessionLookupDiagnostic) {
     super(ERROR_MESSAGES[code])
     this.name = 'DshContextError'
     this.code = code
+    if (lookup !== undefined) this.lookup = lookup
   }
 }
 
@@ -396,15 +491,29 @@ export async function resolveDshContext(
   const services = readDshContextServices(context)
   if (services.sessions === undefined) throw new DshContextError(DSH_SESSION_UNAVAILABLE_CODE)
 
-  let session: DshSessionLike | undefined
+  let resolution: DshSessionResolution
   try {
-    session = services.sessions.get(requestedSessionId)
+    resolution = resolveSessionCandidate(services.sessions, requestedSessionId)
   } catch {
     throw new DshContextError(DSH_SESSION_UNAVAILABLE_CODE)
   }
-  if (session === undefined) throw new DshContextError(DSH_SESSION_UNKNOWN_CODE)
-  if (sessionIdOf(session, requestedSessionId) === undefined) {
-    throw new DshContextError(DSH_SESSION_INVALID_CODE)
+  // The host may hand over a session-<uuid> id while the registry is keyed by
+  // <uuid> (and the reverse). One resolved session is the same trust binding;
+  // an ambiguous id is not — guessing could lend one session another's
+  // workspace, sandbox mode and permission preset.
+  const lookup: DshSessionLookupDiagnostic = {
+    requestedFingerprint: fingerprintSessionId(requestedSessionId),
+    requestedIdForm: sessionIdForm(requestedSessionId),
+    candidateCount: resolution.candidates.length,
+    matchedForm: resolution.hitCount === 1 ? resolution.matchedForm : null,
+  }
+  if (resolution.hitCount > 1) throw new DshContextError(DSH_SESSION_INVALID_CODE, lookup)
+  if (resolution.session === undefined || resolution.matchedId === undefined) {
+    throw new DshContextError(DSH_SESSION_UNKNOWN_CODE, lookup)
+  }
+  const session = resolution.session
+  if (sessionIdOf(session, resolution.matchedId) === undefined) {
+    throw new DshContextError(DSH_SESSION_INVALID_CODE, lookup)
   }
 
   const cwd = session.header?.cwd

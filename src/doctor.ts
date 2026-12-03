@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -18,6 +19,15 @@ import {
   type ProviderDiagnosticResult,
 } from './diagnostics.js'
 import { type ToolPolicy } from './provider/config.js'
+import {
+  fingerprintSessionId,
+  resolveSessionCandidate,
+  sessionIdCandidates,
+  sessionIdForm,
+  type DshSessionIdForm,
+  type DshSessionMatchForm,
+  type DshSessionStoreLike,
+} from './dsh/context.js'
 
 const require = createRequire(import.meta.url)
 
@@ -1073,6 +1083,121 @@ export function formatDoctorHuman(result: DoctorResult): string {
   return lines.join('\n')
 }
 
+export interface DshSessionLookupCandidateMatch {
+  readonly form: DshSessionMatchForm
+  readonly fingerprint: string
+  readonly presentInRegistry: boolean
+}
+
+/** Read-only fingerprint probe for the DSH session registry; never carries a plaintext id. */
+export interface DshSessionLookupResult {
+  readonly schemaVersion: 1
+  readonly requested: {
+    readonly idForm: DshSessionIdForm
+    readonly fingerprint: string
+    readonly candidates: readonly { readonly form: DshSessionMatchForm; readonly fingerprint: string }[]
+  }
+  readonly service: 'available' | 'not-probed'
+  readonly hit: boolean
+  readonly ambiguous: boolean
+  readonly matchedForm: DshSessionMatchForm | null
+  readonly registry: {
+    readonly rootPresent: boolean
+    readonly keyCount: number
+    readonly keyFingerprints: readonly string[]
+    readonly truncated: boolean
+    readonly candidateMatches: readonly DshSessionLookupCandidateMatch[]
+  }
+}
+
+const SESSION_KEY_FINGERPRINT_LIMIT = 32
+
+async function readDirectoryEntries(path: string) {
+  try {
+    return await readdir(path, { withFileTypes: true })
+  } catch {
+    return undefined
+  }
+}
+
+/** Registry keys are the second-level session directory names under <DSH_HOME>/sessions. */
+async function readSessionKeyFingerprints(root: string): Promise<{
+  rootPresent: boolean
+  keyCount: number
+  fingerprints: string[]
+}> {
+  const workspaces = await readDirectoryEntries(root)
+  if (workspaces === undefined) return { rootPresent: false, keyCount: 0, fingerprints: [] }
+  const fingerprints: string[] = []
+  for (const workspace of workspaces) {
+    if (!workspace.isDirectory()) continue
+    const entries = await readDirectoryEntries(join(root, workspace.name))
+    if (entries === undefined) continue
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      fingerprints.push(fingerprintSessionId(entry.name))
+    }
+  }
+  return { rootPresent: true, keyCount: fingerprints.length, fingerprints }
+}
+
+export async function probeDshSessionLookup(options: {
+  readonly sessionId: string
+  readonly dshHome?: string | undefined
+  readonly sessions?: DshSessionStoreLike | undefined
+  readonly readRegistry?: boolean | undefined
+}): Promise<DshSessionLookupResult> {
+  const requestedId = options.sessionId.trim()
+  const requestedCandidates = sessionIdCandidates(requestedId).map(candidate => ({
+    form: candidate.form,
+    fingerprint: fingerprintSessionId(candidate.id),
+  }))
+
+  let hit = false
+  let ambiguous = false
+  let matchedForm: DshSessionMatchForm | null = null
+  if (options.sessions !== undefined) {
+    try {
+      const resolution = resolveSessionCandidate(options.sessions, requestedId)
+      hit = resolution.hitCount === 1
+      ambiguous = resolution.hitCount > 1
+      matchedForm = hit ? resolution.matchedForm : null
+    } catch {
+      hit = false
+      ambiguous = false
+    }
+  }
+
+  const registry = options.readRegistry === false
+    ? { rootPresent: false, keyCount: 0, fingerprints: [] as string[] }
+    : await readSessionKeyFingerprints(join(resolveDshHome(options.dshHome), 'sessions'))
+  const knownKeys = new Set(registry.fingerprints)
+
+  return {
+    schemaVersion: 1,
+    requested: {
+      idForm: sessionIdForm(requestedId),
+      fingerprint: fingerprintSessionId(requestedId),
+      candidates: requestedCandidates,
+    },
+    service: options.sessions === undefined ? 'not-probed' : 'available',
+    hit,
+    ambiguous,
+    matchedForm,
+    registry: {
+      rootPresent: registry.rootPresent,
+      keyCount: registry.keyCount,
+      keyFingerprints: registry.fingerprints.slice(0, SESSION_KEY_FINGERPRINT_LIMIT),
+      truncated: registry.keyCount > SESSION_KEY_FINGERPRINT_LIMIT,
+      candidateMatches: requestedCandidates.map(candidate => ({
+        form: candidate.form,
+        fingerprint: candidate.fingerprint,
+        presentInRegistry: knownKeys.has(candidate.fingerprint),
+      })),
+    },
+  }
+}
+
 export function formatDoctorHelp(): string {
   return `Usage: dsh-agy-cli [doctor] [options]
 
@@ -1085,6 +1210,7 @@ Options:
   --profile <name>        DSH profile to inspect (e.g. web, headless)
   --dsh-home <path>       Custom DSH home directory path
   --dsh-bin <path>        Custom DSH CLI executable / entry path
+  --session-lookup <id>   Probe DSH session id lookup (JSON, redacted, no profile needed)
   --json                  Output structured JSON
   -v, --version           Print version and exit
   -h, --help              Show help information
@@ -1132,6 +1258,27 @@ export async function runDoctorCli(
   const dshBinIdx = args.indexOf('--dsh-bin')
   if (dshBinIdx !== -1 && dshBinIdx + 1 < args.length) {
     dshBin = args[dshBinIdx + 1]
+  }
+
+  const sessionLookupIdx = args.indexOf('--session-lookup')
+  if (sessionLookupIdx !== -1) {
+    const sessionId = args[sessionLookupIdx + 1]
+    if (sessionId === undefined || sessionId.startsWith('--')) {
+      stderr('Error: --session-lookup requires a session id argument\n')
+      return 2
+    }
+    try {
+      const probe = await probeDshSessionLookup({
+        sessionId,
+        ...(dshHome === undefined ? {} : { dshHome }),
+      })
+      stdout(JSON.stringify({ schemaVersion: 1, sessionLookup: probe }, null, 2) + '\n')
+      return 0
+    } catch (error) {
+      const message = redactText(error instanceof Error ? error.message : String(error), 512)
+      stderr('Error running session lookup: ' + message + '\n')
+      return 1
+    }
   }
 
   try {

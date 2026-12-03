@@ -26,6 +26,24 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 `dsh-owned` 不再传 `--agent dsh-agy-mcp-executor`（AGY ≥ 1.5.17 起自定义 Agent 按 4 倍配额计费）。隔离改由「PreToolUse hook 门禁沙箱」重建：adapter 在 `<DSH_HOME>/agy-cli/sandbox-v1/` 写入 `.agents/hooks.json`（PreToolUse `*` matcher → `tool-gate.cmd`/`tool-gate.mjs`）、桥接说明 `AGENTS.md` 与空的 `.agents/skills.json`，并把 AGY 进程 cwd 指到该沙箱。gate 脚本 deny-by-default：仅 `call_mcp_tool` 且 `args.ServerName === 'dsh'` 放行，其余 AGY 内置工具（shell、文件、浏览器、subagent 等）一律拒绝；gate 异常以非零退出 fail closed，应用层 preflight（hooks.json 可解析 + 合成探针）兜住 AGY 对坏 hooks.json fail-open 的缺口。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime。image-view 实验路径保留自有 `--agent dsh-agy-image-view` 模板，不在门禁范围内。
 
+## dsh-owned 会话回查契约（session id 形态规范化）
+
+带工具清单的 `dsh-owned` 请求在启动 AGY 之前必须先把宿主传入的 `sessionId` 解析成 live DSH Session（`src/dsh/context.ts` 的 `resolveDshContext`）：`toolSchemaCount === 0` 的 text-only 请求不回查，直接返回 `text-only`；带工具 schema 的请求一律回查，未命中即整轮失败、AGY 进程不会启动。
+
+**触发条件**：`toolPolicy: 'dsh-owned'` 且本轮携带 DSH 工具 schema。运维含义是「同一会话切到 agy 模型后能不能继续」由这一步决定——失败即 `DSH_SESSION_UNKNOWN`，与模型、配额、AGY 进程均无关。
+
+**候选解析**：宿主传入的 id 与 registry 键可能不同形（实测并存 `<uuid>` 与 `session-<uuid>` 两种会话目录命名）。未命中时按 raw / trimmed / 去掉 `session-` 前缀 / 补 `session-` 前缀的顺序各查一次，去重后逐一 `get()`：
+
+| 命中情况 | 结果 |
+|---------|------|
+| 0 个会话 | 抛 `DSH_SESSION_UNKNOWN`（fail-closed） |
+| 1 个会话（不同候选指向同一对象也算 1 个） | 采用该会话，继续 workspace/sandbox/permission 解析 |
+| ≥2 个不同会话对象 | 抛 `DSH_SESSION_INVALID`（歧义不猜，猜错等于套用另一个会话的权限） |
+
+**诊断字段**：`DSH_SESSION_UNKNOWN` / `DSH_SESSION_INVALID` 的 `DshContextError` 带只读 `lookup` 对象——`requestedFingerprint`（sha256 前 16 位，与 `src/agy/log.ts` 的指纹同式）、`requestedIdForm`（`uuid` / `session-uuid` / `other` / `empty`）、`candidateCount`（去重后候选数）、`matchedForm`。不含明文 session id，可直接跨日志对账。
+
+**取证命令**：`dsh-agy-cli doctor --session-lookup <id>`（只读，JSON 输出，顶层键 `sessionLookup`）打印请求侧各候选的指纹、`hit` / `ambiguous` / `matchedForm`，以及 `<DSH_HOME>/sessions` 下 registry 键指纹与各候选的比对（`registry.candidateMatches`）。它不发模型请求、不写盘、不打印明文 id：用 `requested.idForm` 与 `registry.candidateMatches` 就能区分「宿主 id 形态不一致」（`session-uuid` 请求、`uuid` 键命中）与「请求根本没走到会话服务」两类归属。
+
 ## 能力边界
 
 | 能力 | DSH 输入/事件 | AGY 行为 | V1 处理 | 执行所有者 |

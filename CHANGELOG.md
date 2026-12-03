@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.18.1] - 2026-12-03
+
+### Fixed
+
+- **dsh-owned 会话回查容忍 session-id 形态差异（中途切换模型不再整轮失败）**（`src/dsh/context.ts`、`src/doctor.ts`）：运行中的会话中途切到 agy 模型后，后续每轮都以 `DSH_SESSION_UNKNOWN` 失败、必须另开新会话；根因是宿主传入的 `sessionId` 可能呈 `session-<uuid>` 形态，而 sessions registry 的键是 `<uuid>`（反向亦然），原实现只按原串 `get()` 一次，未命中即判未知会话。现在未命中时按 raw / trimmed / 去掉 `session-` 前缀 / 补 `session-` 前缀四个候选再查：解析到同一个会话对象即采用，解析到两个不同会话仍 fail-closed 抛 `DSH_SESSION_INVALID`（不猜）。`DSH_SESSION_UNKNOWN` 与 `DSH_SESSION_INVALID` 的错误对象新增只读 `lookup` 诊断（`requestedFingerprint` = sha256 前 16 位、`requestedIdForm`、`candidateCount`、`matchedForm`），不含明文 session id。新增只读取证分支 `doctor --session-lookup <id>`：打印请求侧候选指纹与 `<DSH_HOME>/sessions` 下 registry 键指纹的比对结果与 `hit` / `ambiguous` 判定，供现场一条命令区分「id 形态不一致」与「宿主改道」两类归属。已知限制：诊断只解释未命中，不放宽信任边界——多候选时仍整轮失败，需人工按指纹定位。对应 `862f3f0`。
+
 ## [0.18.0] - 2026-11-30
 
 ### Added

@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { AgyAdapter } from '../lib/provider/agy.js'
-import { diagnoseDshContext, DshContextError, resolveDshContext } from '../lib/dsh/context.js'
+import {
+  diagnoseDshContext,
+  DshContextError,
+  fingerprintSessionId,
+  resolveDshContext,
+  sessionIdForm,
+} from '../lib/dsh/context.js'
+import { probeDshSessionLookup } from '../lib/doctor.js'
 
 function lookup(services) {
   return {
@@ -281,4 +289,121 @@ test('AgyAdapter maps an untrusted dsh-owned tool request to a stable DSH error 
     error => error.code === 'DSH_SESSION_REQUIRED',
   )
   assert.equal(spawned, false)
+})
+const LOOKUP_UUID = '90cf7cc1-4f81-4d09-bce6-d9a86e1c64fc'
+
+function lookupServices(sessions, cwd) {
+  return lookup({
+    sessions,
+    workspaceRegistry: {
+      resolveByPath: async path => ({ path, sessionIds: [], status: async () => 'ok' }),
+    },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: cwd }) },
+    permissionPresets: { current: () => 'workspace-write' },
+    approval: { config: { policy: 'ask' }, overrideOf: () => undefined },
+  })
+}
+
+test('resolveDshContext matches a session-uuid request against a bare uuid registry key (形态差异命中)', async () => {
+  const cwd = await realpath(process.cwd())
+  const session = { id: LOOKUP_UUID, header: { id: LOOKUP_UUID, cwd }, events: [] }
+  const context = lookupServices({ get: id => id === LOOKUP_UUID ? session : undefined }, cwd)
+
+  const snapshot = await resolveDshContext(context, {
+    sessionId: 'session-' + LOOKUP_UUID,
+    toolSchemaCount: 1,
+  })
+
+  assert.equal(snapshot.state, 'ready')
+  assert.equal(snapshot.sessionState, 'trusted')
+})
+
+test('resolveDshContext matches a bare uuid request against a session-uuid registry key (反向形态差异)', async () => {
+  const cwd = await realpath(process.cwd())
+  const key = 'session-' + LOOKUP_UUID
+  const session = { id: key, header: { id: key, cwd }, events: [] }
+  const context = lookupServices({ get: id => id === key ? session : undefined }, cwd)
+
+  const snapshot = await resolveDshContext(context, { sessionId: LOOKUP_UUID, toolSchemaCount: 1 })
+
+  assert.equal(snapshot.state, 'ready')
+  assert.equal(snapshot.sessionState, 'trusted')
+})
+
+test('resolveDshContext keeps an ambiguous multi-candidate id fail-closed (多候选歧义)', async () => {
+  const cwd = await realpath(process.cwd())
+  const requested = 'session-' + LOOKUP_UUID
+  const addedId = 'session-' + requested
+  const stripped = { id: LOOKUP_UUID, header: { id: LOOKUP_UUID, cwd }, events: [] }
+  const added = { id: addedId, header: { id: addedId, cwd }, events: [] }
+  // Both normalization spellings resolve to a different live session: the
+  // provider must refuse to pick one instead of borrowing another session's
+  // workspace, sandbox mode and permission preset.
+  const context = lookupServices({
+    get: id => id === LOOKUP_UUID ? stripped : id === addedId ? added : undefined,
+  }, cwd)
+
+  await assert.rejects(
+    () => resolveDshContext(context, { sessionId: requested, toolSchemaCount: 1 }),
+    error => error instanceof DshContextError
+      && error.code === 'DSH_SESSION_INVALID'
+      && error.lookup?.candidateCount === 3
+      && error.lookup?.matchedForm === null
+      && error.lookup?.requestedIdForm === 'session-uuid'
+      && JSON.stringify(error.lookup).includes(LOOKUP_UUID) === false,
+  )
+})
+
+test('resolveDshContext reports a redacted lookup diagnostic on a zero-hit miss (零命中诊断)', async () => {
+  const context = lookup({ sessions: { get: () => undefined } })
+
+  await assert.rejects(
+    () => resolveDshContext(context, { sessionId: 'session-' + LOOKUP_UUID, toolSchemaCount: 1 }),
+    error => {
+      assert.equal(error instanceof DshContextError, true)
+      assert.equal(error.code, 'DSH_SESSION_UNKNOWN')
+      assert.equal(error.lookup?.requestedFingerprint, fingerprintSessionId('session-' + LOOKUP_UUID))
+      assert.equal(error.lookup?.requestedIdForm, 'session-uuid')
+      assert.equal(error.lookup?.candidateCount, 3)
+      assert.equal(error.lookup?.matchedForm, null)
+      assert.equal(JSON.stringify({ message: error.message, lookup: error.lookup }).includes(LOOKUP_UUID), false)
+      return true
+    },
+  )
+})
+
+test('sessionIdForm and fingerprintSessionId classify the caller id without echoing it', () => {
+  assert.equal(sessionIdForm(LOOKUP_UUID), 'uuid')
+  assert.equal(sessionIdForm('session-' + LOOKUP_UUID), 'session-uuid')
+  assert.equal(sessionIdForm('probe-id'), 'other')
+  assert.equal(sessionIdForm(''), 'empty')
+  assert.equal(
+    fingerprintSessionId(LOOKUP_UUID),
+    createHash('sha256').update(LOOKUP_UUID, 'utf8').digest('hex').slice(0, 16),
+  )
+  assert.equal(fingerprintSessionId(LOOKUP_UUID).length, 16)
+})
+
+test('probeDshSessionLookup reports redacted registry evidence for the doctor branch', async () => {
+  const cwd = await realpath(process.cwd())
+  const session = { id: LOOKUP_UUID, header: { id: LOOKUP_UUID, cwd }, events: [] }
+
+  const miss = await probeDshSessionLookup({ sessionId: 'probe-id', readRegistry: false })
+  assert.equal(miss.schemaVersion, 1)
+  assert.equal(miss.requested.idForm, 'other')
+  assert.equal(miss.service, 'not-probed')
+  assert.equal(miss.hit, false)
+  assert.equal(miss.ambiguous, false)
+  assert.equal(JSON.stringify(miss).includes('probe-id'), false)
+
+  const hit = await probeDshSessionLookup({
+    sessionId: 'session-' + LOOKUP_UUID,
+    sessions: { get: id => id === LOOKUP_UUID ? session : undefined },
+    readRegistry: false,
+  })
+  assert.equal(hit.service, 'available')
+  assert.equal(hit.hit, true)
+  assert.equal(hit.matchedForm, 'stripped-prefix')
+  assert.equal(JSON.stringify(hit).includes(LOOKUP_UUID), false)
+  assert.equal(hit.requested.candidates.some(candidate => candidate.form === 'raw'), true)
 })
