@@ -119,7 +119,9 @@ async function collectTsFiles(dir) {
 }
 
 function guardTestBody(source, title) {
-  const start = source.indexOf("test('" + title + "'")
+  const single = source.indexOf("test('" + title + "'")
+  const double = source.indexOf('test("' + title + '"')
+  const start = single === -1 ? double : single
   assert.notEqual(start, -1, 'the guard lost its test title: ' + title)
   const stop = source.indexOf('\ntest(', start + 1)
   return source.slice(start, stop === -1 ? source.length : stop)
@@ -209,18 +211,27 @@ test("the guard's own helpers catch the known bypasses", async () => {
   assert.equal(pinMilliseconds('3 * DEFAULT_READY_TIMEOUT_MS', DEFAULT_READY_TIMEOUT_MS), 3 * DEFAULT_READY_TIMEOUT_MS, 'a reversed-order pin did not resolve')
   assert.equal(pinMilliseconds('foo', DEFAULT_READY_TIMEOUT_MS), null, 'an invalid expression must stay null')
 
-  // The samples above only exercise the helpers, so check the invariant tests still call them:
-  // without this a test body can quietly go back to reading raw lines and stay green.
-  const guardSource = await read(guardFile)
+  // The samples above only exercise the helpers, so check the invariant tests still consume
+  // the stripped source; names alone do not stop a test from reading raw text.
+  const rawGuardSource = await read(guardFile)
+  assert.ok(rawGuardSource.endsWith('\n'), 'the guard file must end with a newline')
+  const guardSource = stripComments(rawGuardSource, false)
+  const testTitle = /^test\((['"])(.*?)\1,\s*(?:async\s*)?\(\)\s*=>\s*\{/gm
+  const observedTitles = [...guardSource.matchAll(testTitle)].map((match) => match[2])
+  assert.equal(new Set(observedTitles).size, observedTitles.length, 'the guard has duplicate top-level test titles')
   const wiring = [
-    ['assignmentHits', 'the production default is assigned literally exactly once, in its single source'],
-    ['identifierCount', 'the experimental transport reuses the single source instead of redeclaring it'],
-    ['pinMatches', 'every top-level test pins a readiness budget of at least the production default'],
+    ['the production default is assigned literally exactly once, in its single source', /\bassignmentHits\(\s*scanned\s*\)/, /\bconst\s+scanned\s*=\s*stripComments\(/],
+    ['the experimental transport reuses the single source instead of redeclaring it', /\bidentifierCount\(\s*scanned\s*\)/, /\bconst\s+scanned\s*=\s*stripComments\(/],
+    ['the runtime import equals the value parsed out of the single source', /\bexec\(\s*stripComments\(\s*await\s+read\(singleSource\)\s*\)\s*\)/, /\bstripComments\(\s*await\s+read\(singleSource\)\s*\)/],
+    ['every top-level test pins a readiness budget of at least the production default', /\bpinMatches\(\s*stripComments\(\s*await\s+read\(file\)\s*\)\s*\)/, /\bstripComments\(\s*await\s+read\(file\)\s*\)/],
+    ["the guard's own helpers catch the known bypasses", /\bguardTestBody\(\s*guardSource\s*,\s*title\s*\)/, /\bconst\s+guardSource\s*=\s*stripComments\(/],
+    ['the guard recognises a regex after a keyword, a control paren and up to the end of file', /\bassignmentHits\(\s*stripComments\(sample\)\s*\)/, /\bstripComments\(sample\)/],
   ]
-  for (const [helper, title] of wiring) {
+  const expectedTitles = wiring.map(([title]) => title).sort()
+  assert.deepEqual([...observedTitles].sort(), expectedTitles, 'the guard test titles changed; update the wiring map')
+  for (const [title, ...consumptions] of wiring) {
     const body = guardTestBody(guardSource, title)
-    assert.match(body, new RegExp(helper + '\\('), title + ' no longer calls ' + helper)
-    assert.match(body, /stripComments\(/, title + ' no longer strips comments before scanning')
+    for (const consumption of consumptions) assert.match(body, consumption, title + ' no longer consumes the stripped source: ' + consumption)
   }
 })
 
