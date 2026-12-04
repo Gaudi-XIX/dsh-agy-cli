@@ -50,6 +50,17 @@ test('each stable identity key restores independently', () => {
   }
 })
 
+test('no identity key at all falls back to the incoming sessionId (documented fallback, not a restore)', () => {
+  const options = request({ keys: [] })
+  captureOriginalSessionId(options)
+
+  assert.equal(
+    restoreOriginalSessionId(rewritten(options)),
+    HANDLE,
+    'no identity key: options.sessionId fallback per original-session.js:27, not a successful restore',
+  )
+})
+
 test('a handle is never recorded as an original session id', () => {
   const options = request({ keys: ['messages'], sessionId: HANDLE })
   captureOriginalSessionId(options)
@@ -97,7 +108,7 @@ test('prepend listener captures before the ds-bot sessionId rewrite', () => {
   assert.equal(restoreOriginalSessionId(rewritten(options)), REAL_ID)
 })
 
-test('parallel requests do not cross-contaminate captured ids', () => {
+test('distinct identity objects keep their own captured ids', () => {
   const first = request({ keys: ['messages'], sessionId: 'session-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' })
   const second = request({ keys: ['messages'], sessionId: 'session-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' })
 
