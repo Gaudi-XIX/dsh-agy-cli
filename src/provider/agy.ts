@@ -161,6 +161,7 @@ import {
   type DshContextLookup,
   type DshContextSnapshot,
 } from '../dsh/context.js'
+import { restoreOriginalSessionId } from '../dsh/original-session.js'
 
 export type AgyProcessRunner = (request: AgyRequest) => Promise<ProcessResult>
 
@@ -2050,7 +2051,8 @@ export class AgyAdapter extends LlmAdapter {
       }
     }
     const toolSchemaCount = options.tools?.length ?? 0
-    const sessionKey = options.sessionId === undefined ? undefined : String(options.sessionId)
+    const restoredSessionId = restoreOriginalSessionId(options)
+    const sessionKey = restoredSessionId === undefined ? undefined : String(restoredSessionId)
     // Choose the tool transport once per request. The MCP bridge carries the
     // schemas out of band, so the prompt keeps its whole budget for history and
     // AGY emits real tool events that the DSH transcript can render.
