@@ -70,6 +70,7 @@
     "image:experiment": "npm run build && node scripts/image-protocol-experiment.mjs",
     "verify": "npm run typecheck && npm test && npm pack --dry-run",
     "prepare": "npm run build",
+    "prepublishOnly": "node -e \"if(process.env.GITHUB_ACTIONS==='true')process.exit(0);if(process.env.ALLOW_LOCAL_PUBLISH==='1')process.exit(0);console.error('Refusing local npm publish: releases go through tag-triggered CI (provenance); set ALLOW_LOCAL_PUBLISH=1 only for an emergency local publish.');process.exit(1)\"",
     "build:windows-launcher": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-launcher.ps1"
   },
   "engines": {

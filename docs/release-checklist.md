@@ -159,3 +159,5 @@
 - [x] 根因：npm 侧 Trusted Publisher 记的是旧归属 `darkings/dsh-agy-cli`（本文件 `0.5.0` 节、`docs/v0.5.0-development-plan.md:282`），仓库现属 `Gaudi-XIX/dsh-agy-cli`，OIDC 主体对不上，npm 侧不存在可发的授权。
 - [x] `publish.yml` 文件本身不改：GitHub 侧用 `gh workflow disable publish.yml` 把 `Publish Package`（workflow id `396196258`）置为 `disabled_manually`，打 tag 不再触发注定失败的发包 job；远端文件保持 tag 触发原样，一条 `gh workflow enable publish.yml` 即可恢复。
 - [ ] 恢复 OIDC 自动发布（需本人操作）：npmjs.com → `dsh-agy-cli` → Settings → Trusted Publisher 改指 `Gaudi-XIX/dsh-agy-cli` + `publish.yml`，然后 `gh workflow enable publish.yml`，打 tag 即按原设计自动发包。
+
+常规发版只走 tag（`v*.*.*` 触发 CI 发布，provenance 由 CI 侧 Trusted Publishing 提供）；本地手发会与 CI 竞态且缺溯源，`prepublishOnly` 会拒绝本地 `npm publish`，仅在应急时设 `ALLOW_LOCAL_PUBLISH=1` 放行。
