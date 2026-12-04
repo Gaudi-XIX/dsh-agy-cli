@@ -14,6 +14,7 @@ const guardFile = 'tests/agy-ready-timeout-single-source.test.mjs'
 const assignment = /DEFAULT_READY_TIMEOUT_MS\s*=\s*[0-9][0-9_]*/g
 const namedImport = /import\s*\{\s*DEFAULT_READY_TIMEOUT_MS\s*\}\s*from\s*'\.\/persistent-transport\.js'/
 const pins = /(?<![\w$])readyTimeoutMs\s*:\s*([^,\n}]+)/g
+const testDeclaration = /^test\(\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*,(?:\s*\{[^{}]*\}\s*,)?\s*(?:(?:async\s+)?function\b[^(]*\([^)]*\)|(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)\s*\{/gm
 // A slash opens a regex literal after an operator, an opening bracket, a control-statement
 // paren, or one of the keywords below; after an identifier, a number or any other paren it is
 // a division. Property names never open a regex: obj.return / 2 is a division.
@@ -119,12 +120,11 @@ async function collectTsFiles(dir) {
 }
 
 function guardTestBody(source, title) {
-  const single = source.indexOf("test('" + title + "'")
-  const double = source.indexOf('test("' + title + '"')
-  const start = single === -1 ? double : single
-  assert.notEqual(start, -1, 'the guard lost its test title: ' + title)
-  const stop = source.indexOf('\ntest(', start + 1)
-  return source.slice(start, stop === -1 ? source.length : stop)
+  const declarations = [...source.matchAll(testDeclaration)]
+  const index = declarations.findIndex((match) => match[2] === title)
+  assert.notEqual(index, -1, 'the guard lost its test title: ' + title)
+  const next = declarations[index + 1]
+  return source.slice(declarations[index].index, next === undefined ? source.length : next.index)
 }
 
 test('the production default is assigned literally exactly once, in its single source', async () => {
@@ -216,8 +216,13 @@ test("the guard's own helpers catch the known bypasses", async () => {
   const rawGuardSource = await read(guardFile)
   assert.ok(rawGuardSource.endsWith('\n'), 'the guard file must end with a newline')
   const guardSource = stripComments(rawGuardSource, false)
-  const testTitle = /^test\((['"])(.*?)\1,\s*(?:async\s*)?\(\)\s*=>\s*\{/gm
-  const observedTitles = [...guardSource.matchAll(testTitle)].map((match) => match[2])
+  // Coverage boundary: only line-start top-level test( declarations with a string-literal
+  // title are enumerated. Nested or indented test( inside a describe block is out of scope, and
+  // a declaration whose title is not a literal is caught by the fail-closed count below rather
+  // than silently skipped.
+  const observedTitles = [...guardSource.matchAll(testDeclaration)].map((match) => match[2])
+  const declarationStarts = [...guardSource.matchAll(/^test\(/gm)].map((match) => lineAt(guardSource, match.index))
+  assert.equal(declarationStarts.length, observedTitles.length, 'a top-level test declaration was not enumerated (string title plus a recognised callback is required); declarations at lines ' + declarationStarts.join(', ') + ', titles enumerated ' + observedTitles.length)
   assert.equal(new Set(observedTitles).size, observedTitles.length, 'the guard has duplicate top-level test titles')
   const wiring = [
     ['the production default is assigned literally exactly once, in its single source', /\bassignmentHits\(\s*scanned\s*\)/, /\bconst\s+scanned\s*=\s*stripComments\(/],
