@@ -27,6 +27,10 @@ if (files.length === 0) {
   // DEFAULT_READY_TIMEOUT_MS = 5_000），超时报 WORKER_START_FAILED /
   // "Persistent AGY worker did not become ready in time"；与 DSH_HOME 是否隔离无关。
   //
+  // 【前置】缺 DSH_HOME 会硬失败：插件运行态（hook 门禁沙箱、历史图片缓存、
+  // 会话映射、运行态配置）一律落在 <DSH_HOME>/agy-cli 下，不再回落 ~/.dsh。
+  // 跑测试请显式给一个隔离数据根：DSH_HOME=$(mktemp -d) npm test。
+  //
   // 【口径】
   // 4 是「不追求并发、把并发压到不会因抢核假红的低值」的保守选择，不是已验证的安全
   // 上限；2 路绿只是本机经验读数，不构成允许 2 路并发的依据；真修法（按核数自适应 /

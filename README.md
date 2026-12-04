@@ -88,6 +88,26 @@
 - **Node.js**：`>= 20`。
 - **官方客户端**：本机已安装并登录 Google Antigravity CLI（`agy --version >= 1.1.15`）。
 
+### 运行前置：`DSH_HOME`
+
+`DSH_HOME` 指向 DSH 数据根，插件的运行态（hook 门禁沙箱、历史图片缓存、会话映射、运行态配置覆写）一律落在 `<DSH_HOME>/agy-cli/` 下。它是**运行前置**：缺失或为空白时插件不猜 `~/.dsh`，写运行态的路径当场失败并给出修复指引。
+
+在 DSH 宿主里运行不需要手工设置——宿主会把 `DSH_HOME` 注入插件进程。宿主外单独跑（`npm test`、脚本、编辑器终端）必须自己给，否则报：
+
+```text
+DshHomeUnresolvedError [DSH_HOME_UNRESOLVED]: DSH_HOME is not set (or is blank):
+agy-cli cannot resolve its data root. Set it for this command
+(DSH_HOME=<data root> <command>) or permanently (setx DSH_HOME <data root>),
+then re-run. Diagnose with: npx dsh-agy-cli doctor
+```
+
+两种设置方式：
+
+- 单条命令临时设置：`DSH_HOME=F:\AgentData\dsh\data npm test`（POSIX shell 可用 `DSH_HOME=$(mktemp -d)`）
+- Windows 用户级持久设置：`setx DSH_HOME F:\AgentData\dsh\data`，新开终端生效
+
+缺 `DSH_HOME` 时 `npx dsh-agy-cli doctor` 报 `DSH_HOME_UNRESOLVED` 并给出建议，不 spawn `dsh --dump-config`、也不读 sessions registry；读路径（如面板读 overrides）只降级为空，不会因此把界面打成 500。
+
 ### 方式一：标准 DSH Profile 安装（推荐普通用户）
 
 必须安装到 DSH Profile 依赖目录，不要只在普通目录执行 `npm install`：

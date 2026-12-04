@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { InMemorySessionStore, SessionRegistry } from '../lib/session/store.js'
 import { FileSessionStore, MAX_SESSION_RECORDS, resolveSessionStorePath } from '../lib/session/file-store.js'
+
+const FILE_STORE_URL = new URL('../lib/session/file-store.js', import.meta.url).href
 
 test('InMemorySessionStore creates detached records and supports deletion', () => {
   const store = new InMemorySessionStore()
@@ -251,4 +254,18 @@ test('SessionRegistry reads through a FileSessionStore so resume survives restar
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('defaultSessionStorePath fails fast when DSH_HOME is missing', () => {
+  const script = 'import { defaultSessionStorePath } from ' + JSON.stringify(FILE_STORE_URL) + '; '
+    + 'try { console.log(JSON.stringify({ value: defaultSessionStorePath() })) } '
+    + 'catch (error) { console.log(JSON.stringify({ code: error.code, message: error.message })) }'
+  const env = { ...process.env }
+  delete env.DSH_HOME
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env })
+  assert.equal(res.status, 0, 'child process failed: ' + String(res.stderr))
+  const payload = JSON.parse(String(res.stdout).trim())
+  assert.equal(payload.code, 'DSH_HOME_UNRESOLVED')
+  assert.match(payload.message, /DSH_HOME/)
+  assert.equal(payload.value, undefined)
 })

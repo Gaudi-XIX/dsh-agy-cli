@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { splitModelEffort } from './agy/effort.js'
+import { resolveDshHomeEnv } from './dsh-home.js'
 import { redactText } from './agy/redact.js'
 import {
   getAgentPreset,
@@ -272,11 +272,11 @@ function defaultRunCommand(
   })
 }
 
-function resolveDshHome(customHome?: string): string {
-  const envHome = process.env.DSH_HOME?.trim()
+function resolveDshHome(customHome?: string): string | undefined {
   if (customHome !== undefined && customHome.trim().length > 0) return customHome.trim()
-  if (envHome !== undefined && envHome.length > 0) return envHome
-  return join(homedir(), '.dsh')
+  // Report-only resolution: no guessed root, so a missing DSH_HOME cannot
+  // derive a write path (the old `~/.dsh` fallback fed the dump-config spawn).
+  return resolveDshHomeEnv()
 }
 
 interface ParsedDumpConfig {
@@ -717,9 +717,9 @@ export async function diagnoseProfile(
 ): Promise<ProfileDiagnosticResult> {
   const profileName = options.profileName.trim()
   const dshHome = resolveDshHome(options.dshHome)
-  const dshHomePresent = existsSync(dshHome)
+  const dshHomePresent = dshHome !== undefined && existsSync(dshHome)
   const validProfileName = isSafeProfileName(profileName)
-  const profileDir = validProfileName ? join(dshHome, 'profiles', profileName) : ''
+  const profileDir = validProfileName && dshHome !== undefined ? join(dshHome, 'profiles', profileName) : ''
   const profilePresent = dshHomePresent && existsSync(profileDir)
   const issues: DiagnosticIssue[] = []
 
@@ -759,12 +759,39 @@ export async function diagnoseProfile(
   }
 
   if (!dshHomePresent) {
-    issues.push({
-      component: 'profile',
-      code: 'DSH_HOME_NOT_FOUND',
-      message: `DSH home directory not found: run DSH once or set DSH_HOME`,
-    })
-  } else if (!profilePresent) {
+    if (dshHome === undefined) {
+      issues.push({
+        component: 'profile',
+        code: 'DSH_HOME_UNRESOLVED',
+        message: `DSH_HOME is not set: start agy-cli from DSH, which injects it, or set DSH_HOME to the DSH data root`,
+      })
+      addSuggestion('Set DSH_HOME to the DSH data root (or start from DSH) and re-run doctor')
+    } else {
+      issues.push({
+        component: 'profile',
+        code: 'DSH_HOME_NOT_FOUND',
+        message: `DSH home directory not found: run DSH once or set DSH_HOME`,
+      })
+    }
+    // Return before the dump-config spawn below: with no resolved home that
+    // spawn would only fail again and is the second way a `~/.dsh` appears.
+    return {
+      profileSchemaVersion: 4,
+      name: profileName,
+      dshHomePresent,
+      profilePresent,
+      packageInstalled,
+      bundleDeclared,
+      bundleEnabled,
+      toolPolicy,
+      effectiveProvider,
+      effectiveModel,
+      effective,
+      repairSuggestions,
+      issues,
+    }
+  }
+  if (!profilePresent) {
     issues.push({
       component: 'profile',
       code: 'PROFILE_NOT_FOUND',
@@ -1168,9 +1195,10 @@ export async function probeDshSessionLookup(options: {
     }
   }
 
-  const registry = options.readRegistry === false
+  const registryHome = resolveDshHome(options.dshHome)
+  const registry = options.readRegistry === false || registryHome === undefined
     ? { rootPresent: false, keyCount: 0, fingerprints: [] as string[] }
-    : await readSessionKeyFingerprints(join(resolveDshHome(options.dshHome), 'sessions'))
+    : await readSessionKeyFingerprints(join(registryHome, 'sessions'))
   const knownKeys = new Set(registry.fingerprints)
 
   return {

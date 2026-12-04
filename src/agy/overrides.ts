@@ -8,7 +8,6 @@ export interface AgyRuntimeOverrides {
   defaultModel?: string
 }
 
-const RUNTIME_OVERRIDES_PATH = join(dshHome(), 'agy-cli', 'runtime-overrides.json')
 // Indirection so tests (and the panel, if it ever runs in-process) can point the
 // reader at a different location without touching the user's real file.
 let _overridesPathOverride: string | undefined
@@ -19,7 +18,14 @@ let _overridesPathOverride: string | undefined
 // to its built-in default. Only the two default-selection keys live here: the
 // model catalog is whatever AGY reports, with no manual hide list.
 export function readAgyRuntimeOverrides(): AgyRuntimeOverrides | undefined {
-  const p = _overridesPathOverride ?? RUNTIME_OVERRIDES_PATH
+  let p: string
+  try {
+    p = agyRuntimeOverridesPath()
+  } catch {
+    // Read paths degrade instead of throwing: the panel status route reads this
+    // on every request, and a missing DSH_HOME must not turn that into a 500.
+    return undefined
+  }
   if (!existsSync(p)) return undefined
   let data: unknown
   try {
@@ -43,7 +49,7 @@ export function readAgyRuntimeOverrides(): AgyRuntimeOverrides | undefined {
 export function saveAgyRuntimeOverrides(
   updates: { defaultEffort?: string; defaultModel?: string },
 ): void {
-  const p = _overridesPathOverride ?? RUNTIME_OVERRIDES_PATH
+  const p = agyRuntimeOverridesPath()
   const current = readAgyRuntimeOverrides() ?? {}
   const merged: AgyRuntimeOverrides = { ...current }
   if (updates.defaultEffort !== undefined) {
@@ -56,7 +62,7 @@ export function saveAgyRuntimeOverrides(
 }
 
 export function agyRuntimeOverridesPath(): string {
-  return _overridesPathOverride ?? RUNTIME_OVERRIDES_PATH
+  return _overridesPathOverride ?? join(dshHome(), 'agy-cli', 'runtime-overrides.json')
 }
 
 /** Test-only: point the reader/writer at an alternate file. */
@@ -66,7 +72,7 @@ export function __setAgyOverridesPathForTest(path: string | undefined): void {
 
 export function agyRuntimeOverridesMtimeMs(): number | undefined {
   try {
-    return statSync(RUNTIME_OVERRIDES_PATH).mtimeMs
+    return statSync(agyRuntimeOverridesPath()).mtimeMs
   } catch {
     return undefined
   }

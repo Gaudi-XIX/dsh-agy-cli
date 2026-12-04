@@ -4,13 +4,13 @@ import https from 'node:https'
 import tls from 'node:tls'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config as ConfigType } from '../provider/config.js'
 import { configuredModels, normalizeModelId, readConfigFlag, resolveModelCatalog } from '../provider/config.js'
 import type { AgyModelDiscovery } from '../agy/models.js'
 import { isLoopback, type DshWebServerLike } from '../mcp/endpoint.js'
+import { dshHome } from '../dsh-home.js'
 import { readAgyRuntimeOverrides, saveAgyRuntimeOverrides } from '../agy/overrides.js'
 import { lastKeepaliveOutcome, readKeyringBlob, refreshAgyTokenIfDue } from '../agy/keepalive.js'
 import { resolveAgyExecutable } from '../agy/process.js'
@@ -61,7 +61,9 @@ interface QuotaSummaryResponse {
   description?: string
 }
 
-const CORDIS_PATCH_PATH = join(homedir(), '.dsh', 'profiles', 'desktop', 'cordis.patch.yml')
+export function cordisPatchPath(): string {
+  return join(dshHome(), 'profiles', 'desktop', 'cordis.patch.yml')
+}
 
 /**
  * Endpoint hosts for the Cloud Code Assist API. The split is not two accounts
@@ -125,11 +127,12 @@ function saveOverrides(updates: { defaultEffort?: string; defaultModel?: string 
  */
 function updateCordisPatch(defaultModel?: string): string | undefined {
   try {
-    if (!existsSync(CORDIS_PATCH_PATH)) return undefined
+    const patchPath = cordisPatchPath()
+    if (!existsSync(patchPath)) return undefined
     if (defaultModel !== undefined && !/^[A-Za-z0-9._-]+$/.test(defaultModel)) {
       return `refusing to write non-model-id defaultModel: ${defaultModel.slice(0, 64)}`
     }
-    let content = readFileSync(CORDIS_PATCH_PATH, 'utf8')
+    let content = readFileSync(patchPath, 'utf8')
     // JS has no \Z anchor; the file-tail alternative is a plain `$`.
     const providerRegex = /(- id: dsh-agy-cli[\s\S]*?)(?=\n- id:|\n[a-zA-Z]|$)/
     const match = content.match(providerRegex)
@@ -140,10 +143,10 @@ function updateCordisPatch(defaultModel?: string): string | undefined {
       block = block.replace(/(model:\s*)[^\r\n]+/, (_whole, prefix: string) => `${prefix}${defaultModel}`)
     }
     content = content.replace(providerRegex, () => block)
-    const temporary = `${CORDIS_PATCH_PATH}.tmp-${process.pid}-${randomUUID()}`
+    const temporary = `${patchPath}.tmp-${process.pid}-${randomUUID()}`
     try {
       writeFileSync(temporary, content, 'utf8')
-      renameSync(temporary, CORDIS_PATCH_PATH)
+      renameSync(temporary, patchPath)
     } catch (error) {
       try {
         rmSync(temporary, { force: true })

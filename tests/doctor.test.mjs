@@ -449,3 +449,27 @@ test('doctor v3 flags unsafe effective Agent combinations without modifying the 
     await rm(tempDir, { recursive: true, force: true })
   }
 })
+
+test('diagnoseProfile reports DSH_HOME_UNRESOLVED and never probes dump-config when DSH_HOME is missing', async () => {
+  const previous = process.env.DSH_HOME
+  let dumpConfigCalls = 0
+  try {
+    delete process.env.DSH_HOME
+    const result = await diagnoseProfile({
+      profileName: 'desktop',
+      runCommand: async () => {
+        dumpConfigCalls += 1
+        return { exitCode: 0, timedOut: false, stdout: '', stderr: '' }
+      },
+    })
+    assert.equal(result.dshHomePresent, false)
+    assert.equal(result.profilePresent, false)
+    assert.equal(result.issues.some(issue => issue.code === 'DSH_HOME_UNRESOLVED'), true)
+    assert.equal(result.issues.some(issue => issue.code === 'DSH_HOME_NOT_FOUND'), false)
+    assert.equal(result.repairSuggestions.length > 0, true, 'the unresolved home must carry a repair hint')
+    assert.equal(dumpConfigCalls, 0, 'no dump-config probe may run without a resolved DSH_HOME')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})

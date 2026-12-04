@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import {
   DEFAULT_IMAGE_MAX_COUNT,
-  IMAGE_HISTORY_CACHE_DIR,
+  imageHistoryCacheDir,
   prepareAgyPrompts,
 } from '../lib/provider/image-bridge.js'
+
+// This file is the historical C:-drive leak source: the cache lives under
+// DSH_HOME, which the bridge must never guess. Give it a disposable data root.
+const DSH_HOME_DIR = mkdtempSync(join(tmpdir(), 'agy-image-bridge-home-'))
+process.env.DSH_HOME = DSH_HOME_DIR
+test.after(() => rmSync(DSH_HOME_DIR, { recursive: true, force: true }))
+
+const CACHE_DIR = imageHistoryCacheDir()
 
 const run = `${Date.now()}-${process.pid}`
 
@@ -62,7 +71,7 @@ test('earlier-turn images become cached placeholders instead of a request-wide c
 
   assert.equal(prepared.bridgeActive, true)
   assert.equal(prepared.turnHasImages, true)
-  assert.equal(prepared.imageCacheDirectory, IMAGE_HISTORY_CACHE_DIR)
+  assert.equal(prepared.imageCacheDirectory, CACHE_DIR)
   assert.equal(prepared.imagePaths.length, 6)
   assert.equal(
     prepared.fullPrompt.match(/earlier_turn=cached/g)?.length,
@@ -77,11 +86,11 @@ test('earlier-turn images become cached placeholders instead of a request-wide c
   )
 
   for (const path of prepared.imagePaths) assert.equal(existsSync(path), true)
-  const cachePaths = prepared.imagePaths.filter(path => dirname(path) === IMAGE_HISTORY_CACHE_DIR)
-  const stagedPaths = prepared.imagePaths.filter(path => dirname(path) !== IMAGE_HISTORY_CACHE_DIR)
+  const cachePaths = prepared.imagePaths.filter(path => dirname(path) === CACHE_DIR)
+  const stagedPaths = prepared.imagePaths.filter(path => dirname(path) !== CACHE_DIR)
   assert.equal(cachePaths.length, 5)
   assert.equal(stagedPaths.length, 1)
-  assert.equal(stagedPaths[0].startsWith(IMAGE_HISTORY_CACHE_DIR), false)
+  assert.equal(stagedPaths[0].startsWith(CACHE_DIR), false)
   assert.ok(prepared.imageDirectory !== undefined)
   assert.equal(dirname(stagedPaths[0]), prepared.imageDirectory)
 
@@ -144,7 +153,7 @@ test('a turn with only earlier images still activates the bridge', async () => {
   await prepared.cleanup()
 
   assert.equal(prepared.imageDirectory, undefined, 'nothing new to stage')
-  assert.equal(prepared.imageCacheDirectory, IMAGE_HISTORY_CACHE_DIR)
+  assert.equal(prepared.imageCacheDirectory, CACHE_DIR)
   assert.equal(prepared.bridgeActive, true)
   assert.equal(prepared.turnHasImages, false)
   assert.equal(prepared.imagePaths.length, 1)
@@ -165,8 +174,8 @@ test('the per-request budget still applies to the turn being answered', async ()
 })
 
 test('the cache lives outside the per-turn temp directory', () => {
-  assert.equal(IMAGE_HISTORY_CACHE_DIR.includes(`${sep}agy-cli${sep}`), true)
-  assert.equal(existsSync(join(IMAGE_HISTORY_CACHE_DIR, 'unrelated-sentinel')), false)
+  assert.equal(CACHE_DIR.includes(`${sep}agy-cli${sep}`), true)
+  assert.equal(existsSync(join(CACHE_DIR, 'unrelated-sentinel')), false)
 })
 
 test('prepareAgyPrompts falls back to text placeholders when bridge is disabled', async () => {
@@ -197,6 +206,6 @@ test('a history-only image turn does not require the view agent', async () => {
 
   assert.equal(prepared.bridgeActive, true)
   assert.equal(prepared.turnHasImages, false)
-  assert.equal(prepared.imageCacheDirectory, IMAGE_HISTORY_CACHE_DIR)
+  assert.equal(prepared.imageCacheDirectory, CACHE_DIR)
   assert.equal(prepared.imageDirectory, undefined, 'nothing new to stage without a view agent')
 })

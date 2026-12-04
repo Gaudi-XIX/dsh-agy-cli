@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setupWebRoutes } from '../lib/web/router.js'
+import { cordisPatchPath, setupWebRoutes } from '../lib/web/router.js'
 import { apply } from '../lib/index.js'
 import { AgyModelDiscovery } from '../lib/agy/models.js'
 import { AgyAdapter } from '../lib/provider/agy.js'
 import { __setAgyOverridesPathForTest } from '../lib/agy/overrides.js'
+
+// Both the panel config write and the cordis patch path resolve under DSH_HOME.
+// Give this file a disposable data root instead of ever touching ~/.dsh.
+const DSH_HOME_DIR = mkdtempSync(join(tmpdir(), 'agy-web-router-home-'))
+process.env.DSH_HOME = DSH_HOME_DIR
+test.after(() => rmSync(DSH_HOME_DIR, { recursive: true, force: true }))
 
 function fakeWebServer() {
   const routes = new Map()
@@ -392,7 +398,7 @@ test('web router: the hide list is gone, so one full catalog reaches panel, drop
     effect() { return () => {} },
   })
   const tmpPath = join(process.cwd(), '_agy_overrides_web_' + process.pid + '.json')
-  const hostPatch = join(homedir(), '.dsh', 'profiles', 'desktop', 'cordis.patch.yml')
+  const hostPatch = cordisPatchPath()
   // Guard: updateCordisPatch() writes to this exact host path when it exists.
   // Refuse to run rather than ever touching a real running-state file.
   assert.equal(existsSync(hostPatch), false, 'refuse to run when a real host cordis.patch.yml exists')

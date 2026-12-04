@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
 
+import { dshHome } from '../dsh-home.js'
 import type { SessionFingerprint, SessionRecord, SessionStore } from './store.js'
 
 /**
@@ -34,13 +34,9 @@ interface PersistedRecord {
   readonly cancelled?: boolean
 }
 
-function resolveDshHome(): string {
-  return process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
-}
-
 /** Default location for the durable `sessionId -> AGY conversationId` map. */
 export function defaultSessionStorePath(): string {
-  return join(resolveDshHome(), 'agy-cli', 'sessions.json')
+  return join(dshHome(), 'agy-cli', 'sessions.json')
 }
 
 /**

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **`DSH_HOME` 缺失不再静默回落 `~/.dsh`（改为 fail-fast，读路径降级）**（`src/dsh-home.ts`、`src/agy/overrides.ts`、`src/provider/image-bridge.ts`、`src/session/file-store.ts`、`src/doctor.ts`、`src/web/router.ts`）：此前 `DSH_HOME` 缺失或空白时，四条写路径（hook 门禁沙箱、runtime-overrides、历史图片缓存、会话映射）一律静默写进用户主目录 `~/.dsh`，其中两处模块级路径常量在 import 期就把回落钉死。现在 `DSH_HOME` 解析单点化到 `src/dsh-home.ts`：`dshHome()` 缺失即抛 `DshHomeUnresolvedError`（`code = 'DSH_HOME_UNRESOLVED'`，message 带两条修复出路与 `npx dsh-agy-cli doctor` 指引），读路径（overrides 读、doctor 诊断、registry 指纹读）降级而不抛；`RUNTIME_OVERRIDES_PATH` / `IMAGE_HISTORY_CACHE_DIR` 两个模块级常量改为 `agyRuntimeOverridesPath()` / `imageHistoryCacheDir()` 惰性求值，历史图片缓存拿不到数据根时包成 `IMAGE_STAGING_FAILED`；doctor 新增 `DSH_HOME_UNRESOLVED` 诊断，缺 home 时不再 spawn `dsh --dump-config`、不拼假 sessions 路径；`src/web/router.ts` 的宿主 patch 路径改走同一解析点。测试侧各写运行态的档自设 `mkdtemp` 数据根，新增 `tests/dsh-home.test.mjs` 与缺 env 子进程用例。对应提交待 ship 阶段生成（apply 段尚未提交）。
+
 ## [0.18.1] - 2026-12-03
 
 ### Fixed

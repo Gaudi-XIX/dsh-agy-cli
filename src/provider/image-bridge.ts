@@ -27,7 +27,24 @@ export type AgyImageMediaType = typeof IMAGE_MEDIA_TYPES[number]
  * on demand by AGY's view_file tool (or by the user in Explorer) long after the
  * turn that uploaded them is over.
  */
-export const IMAGE_HISTORY_CACHE_DIR = join(dshHome(), 'agy-cli', 'image-cache')
+export function imageHistoryCacheDir(): string {
+  return join(dshHome(), 'agy-cli', 'image-cache')
+}
+
+/** The cache is a runtime write: without a data root, say so in bridge vocabulary. */
+function historyCacheDirOrThrow(): string {
+  try {
+    return imageHistoryCacheDir()
+  } catch (error) {
+    throw new AgyImageBridgeError(
+      'Cannot cache history images: DSH_HOME is not set. Set DSH_HOME to the DSH data root '
+      + '(or start agy-cli from DSH) and retry.',
+      'IMAGE_STAGING_FAILED',
+      { cause: error },
+    )
+  }
+}
+
 const IMAGE_HISTORY_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 
 export type AgyImageBridgeErrorCode =
@@ -241,14 +258,14 @@ function cacheFileName(ref: ImageAttachmentRef, mediaType: AgyImageMediaType): s
 let cachePruned = false
 
 /** Best-effort age-based pruning; a stale cache file costs disk, never correctness. */
-async function pruneImageHistoryCache(): Promise<void> {
+async function pruneImageHistoryCache(cacheDir: string): Promise<void> {
   if (cachePruned) return
   cachePruned = true
   try {
-    const entries = await readdir(IMAGE_HISTORY_CACHE_DIR)
+    const entries = await readdir(cacheDir)
     const now = Date.now()
     for (const entry of entries) {
-      const path = join(IMAGE_HISTORY_CACHE_DIR, entry)
+      const path = join(cacheDir, entry)
       const info = await stat(path).catch(() => undefined)
       if (info !== undefined && info.isFile() && now - info.mtimeMs > IMAGE_HISTORY_CACHE_MAX_AGE_MS) {
         await rm(path, { force: true }).catch(() => undefined)
@@ -269,10 +286,11 @@ async function pruneImageHistoryCache(): Promise<void> {
 async function cacheHistoryImages(
   refs: readonly ImageAttachmentRef[],
   options: ImageBridgeOptions,
+  cacheDir: string,
 ): Promise<Map<string, StagedImage>> {
   const images = new Map<string, StagedImage>()
   const store = options.attachmentStore
-  await pruneImageHistoryCache()
+  await pruneImageHistoryCache(cacheDir)
   for (const ref of refs) {
     const key = imageKey(ref)
     if (!mediaTypeOf(ref.mediaType)) {
@@ -290,9 +308,9 @@ async function cacheHistoryImages(
       images.set(key, { path: undefined, mediaType, width, height, history: true })
       continue
     }
-    const path = join(IMAGE_HISTORY_CACHE_DIR, cacheFileName(ref, mediaType))
+    const path = join(cacheDir, cacheFileName(ref, mediaType))
     try {
-      await mkdir(IMAGE_HISTORY_CACHE_DIR, { recursive: true })
+      await mkdir(cacheDir, { recursive: true })
       if ((await stat(path).catch(() => undefined)) === undefined) {
         const stored = await store.readImage(ref, options.signal)
         await writeFile(path, stored.data, { flag: 'w', mode: 0o600 })
@@ -320,7 +338,7 @@ function lastAssistantIndex(messages: readonly RequestMessage[]): number {
  * message, and a conversation accumulates images forever, so counting the whole
  * replayed history used to kill every later turn once a fifth image existed.
  * Earlier turns keep a placeholder that still points at a real file under
- * `IMAGE_HISTORY_CACHE_DIR`, so nothing is thrown away — the model's view_file
+ * `imageHistoryCacheDir()`, so nothing is thrown away — the model's view_file
  * call can open it the moment it actually needs it, one turn or fifty turns
  * later, and the user can open the same path in Explorer.
  */
@@ -363,9 +381,14 @@ export async function prepareAgyPrompts(
   const staged = currentRefs.length === 0
     ? { directory: undefined as string | undefined, images: new Map<string, StagedImage>(), cleanup: async (): Promise<void> => undefined }
     : await stageImages(currentRefs, bridgeOptions)
-  const history = historyRefs.length === 0
-    ? new Map<string, StagedImage>()
-    : await cacheHistoryImages(historyRefs, bridgeOptions)
+  let historyCacheDir: string | undefined
+  let history: Map<string, StagedImage>
+  if (historyRefs.length === 0) {
+    history = new Map()
+  } else {
+    historyCacheDir = historyCacheDirOrThrow()
+    history = await cacheHistoryImages(historyRefs, bridgeOptions, historyCacheDir)
+  }
   const images = new Map<string, StagedImage>([...history, ...staged.images])
   try {
     const messages = replaceMessageImages(options.messages, images)
@@ -376,7 +399,7 @@ export async function prepareAgyPrompts(
       }),
       turnPrompt: serializeAgyTurnPrompt({ messages }, { skipToolResults: bridgeOptions.skipToolResults === true }),
       imageDirectory: staged.directory,
-      imageCacheDirectory: historyRefs.length === 0 ? undefined : IMAGE_HISTORY_CACHE_DIR,
+      imageCacheDirectory: historyCacheDir,
       imagePaths: [...images.values()].flatMap(image => (image.path === undefined ? [] : [image.path])),
       bridgeActive: true,
       turnHasImages: currentRefs.length > 0,

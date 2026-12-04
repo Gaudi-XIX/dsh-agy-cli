@@ -13,6 +13,12 @@ import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
 import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
 
+// History-image turns write the bridge cache under DSH_HOME. Without a
+// disposable root this file is exactly what used to grow ~/.dsh.
+const DSH_HOME_DIR = mkdtempSync(join(tmpdir(), 'agy-provider-home-'))
+process.env.DSH_HOME = DSH_HOME_DIR
+test.after(() => rmSync(DSH_HOME_DIR, { recursive: true, force: true }))
+
 const sandboxDir = hookGateSandboxDir()
 
 function result(exitCode = 0) {
