@@ -7,7 +7,7 @@ Run your own Gemini account inside DSH — on your existing subscription, no sep
 
 > **First, does this fit you?** Install and sign in the official `agy` on this machine and you are set; tested on Windows 11. If you have no Antigravity account or want multi-account rotation, this plugin is not for you.
 >
-> **Your account safety, which matters most:** every request is sent and signed by the official `agy.exe` itself — no reverse proxy, no protocol spoofing, no binary patching — so the account side is just like using the official client directly; credentials stay on this machine. Tool execution, approvals, and the workspace sandbox remain with DSH, visible and interceptable at every step. A hung or disconnected run is cleaned up after 180 seconds by default, so it never stalls or leaves orphan processes.
+> **Your account safety, which matters most:** every request is sent and signed by the official `agy.exe` itself — no reverse proxy, no protocol spoofing, no binary patching — so the account side is just like using the official client directly; credentials stay on this machine. Tool execution, approvals, and the workspace sandbox remain with DSH, visible and interceptable at every step. A run that goes silent is cleaned up after 30 minutes by default (a wall-clock ceiling applies only when explicitly configured), so it never stalls or leaves orphan processes.
 
 **What this plugin does, in three points:**
 
@@ -44,13 +44,13 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 | # | Boundary | Source implementation |
 |---|---|---|
-| 1 | No web-to-API reverse engineering | Uses AGY 1.1.15 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
+| 1 | No web-to-API reverse engineering | Uses AGY 1.5.19 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
 | 2 | Zero binary tampering | Only spawns the official `agy.exe` (launched via `bin/win32-x64/agy-launcher.exe` on Windows to suppress console flashes without altering the target binary). |
 | 3 | Single-account compliance | Uses only the locally signed-in account; no pooling or rotation, one active turn per AGY process. |
 | 4 | Compliant takeover via public parameters | `dsh-owned` disables built-in components via the default agent behind a PreToolUse hook gate sandbox (`src/agy/hook-gate.ts`); the `agents/dsh-agy-mcp-executor.md` template (`excludeDefaultComponents: true`) is kept as a fallback. |
 | 5 | Local credential isolation | Reads `gemini:antigravity` from Windows Credential Manager only for keep-alive and quota checks (`src/agy/keepalive.ts`); never injected into prompts or logs. |
 | 6 | Full telemetry cutoff | Injects all 4 telemetry-disable env vars across `runProcess`, `experimental-transport.ts`, and `persistent-transport.ts`, blocking Clearcut's 5s offline retry storm. |
-| 7 | 180s tiered watchdog | Sends stdin EOF + terminate signal on timeout, waits 3s (`WATCHDOG_GRACEFUL_MS`), then escalates to `taskkill /pid <pid> /t /f` (or POSIX process group `SIGKILL`) to prevent orphan locks (`src/agy/process.ts`). |
+| 7 | Tiered timeout termination (wall clock optional) | A wall-clock `timeoutMs` is off by default and applies only when explicitly set: stdin EOF + terminate signal, 3s grace (`WATCHDOG_GRACEFUL_MS`), then `taskkill /pid <pid> /t /f` (or POSIX process-group `SIGKILL`); with no wall clock the idle budget is the backstop (30 min of silence by default), so no orphan holds a port or file lock (`src/agy/process.ts`). |
 | 8 | History fingerprint chain | In `resume` mode, verifies a DSH history prefix fingerprint before reusing a conversation; edits or compactions rebuild cleanly from full history (`src/provider/agy.ts`). |
 
 ### Dimension 4 · Hardened strengths
@@ -64,9 +64,9 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 ---
 
-## Capabilities added through 0.18.0
+## Capabilities added through 0.19.0
 
-1. **180s process watchdog with tree-kill escalation** (`src/agy/process.ts`): Defaults to `DEFAULT_WATCHDOG_MS = 180_000` with a 3s graceful window (`WATCHDOG_GRACEFUL_MS = 3_000`) before process-tree termination.
+1. **Timeout termination (optional wall clock + idle backstop + tree-kill escalation)** (`src/agy/process.ts`): `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin EOF + a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination. The idle clock pauses while the host runs a tool and re-arms on the full budget afterwards.
 2. **Local no-login quota sniffer (`npm run quota`)** (`src/quota/`, `scripts/check-quota.mjs`): Reads ports from local CLI logs and `csrf_token` from the running `language_server` process to query local ConnectRPC quota endpoints.
 3. **Live MCP batch-tool wiring**: `apply_edits` and `read_slices` are wired into `src/mcp/bridge.ts` for real execution, not schema projection alone. Local execution is bounded by the session workspace: a session without a resolvable workspace root fails closed (the call never reaches the batch executor), an escaping target is rejected as a whole, and setting `DSH_AGY_ALLOW_OUTSIDE_CWD=1` explicitly turns that boundary off.
 4. **Telemetry cutoff across all transports**: Both `experimental-transport.ts` and `persistent-transport.ts` inject `DO_NOT_TRACK=1`, `ANTIGRAVITY_DISABLE_TELEMETRY=1`, `GOOGLE_CLOUD_DISABLE_TELEMETRY=1`, and `DISABLE_TELEMETRY=1` alongside `spawnStderrDetail` diagnostics.
@@ -74,8 +74,8 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 6. **One-shot `EMPTY_RESPONSE` recovery hint**: Records sessions that end with `EMPTY_RESPONSE` (5-minute TTL, max 64 entries) and appends a one-shot tail hint on the next request in the same session without invalidating the prompt prefix cache.
 7. **Full skills passthrough**: `ensureAgyGlobalSkills()` (`src/agy/skills-config.ts`) idempotently adds `~/.agents/skills` to `~/.gemini/config/skills.json` while preserving user entries; workspace `.agents/skills` rely on native `cwd` discovery with no allowlist, and non-preset main turns omit `--disable-slash-commands`.
 8. **Quota-refresh catalog sync & flag conflict suppression**: `refresh-quota` invokes `discover(..., { force: true })` to bypass the 5-minute cache and cooldown and adopts the returned catalog in the UI; `--disable-slash-commands` and `--mode` conflicts are symmetrically suppressed across `one-shot` and `persistent` spawn paths.
-9. **Discovery deadline, hide-list removal & turn-scoped image preset**: Removes the hardcoded 4s `DISCOVERY_AWAIT_MS` deadline in favor of `modelDiscoveryTimeoutMs` (default 10s, min 100 / max 30000), uses peek-first `/status` + startup warm-up, removes `hiddenModels` completely (discovered models are always visible), and swaps to the `image-view` preset only when the current turn carries images (`turnHasImages`).
-10. **`dsh-owned` default agent + hook-gate sandbox**: `dsh-owned` sessions no longer pass `--agent dsh-agy-mcp-executor` (since AGY 1.5.17, `--agent` sessions are billed at 4x quota) and run on the default agent (1x quota); tool boundaries are held by a fail-closed PreToolUse hook gate — each adapter pins `cwd` to `<DSH_HOME>/agy-cli/sandbox-v1/`, only allowlisted tool calls pass, and hook errors or tampered assets deny rather than widen access (`src/agy/hook-gate.ts`, new `AGY_HOOK_GATE_FAILED` error code).
+9. **Discovery deadline, hide-list removal & turn-scoped image staging**: Removes the hardcoded 4s `DISCOVERY_AWAIT_MS` deadline in favor of `modelDiscoveryTimeoutMs` (default 10s, min 100 / max 30000), uses peek-first `/status` + startup warm-up, removes `hiddenModels` completely (discovered models are always visible), and keeps image-bearing turns on the default agent (see item 10) so history images no longer lock a turn into image-inspection mode.
+10. **`dsh-owned` default agent + hook-gate sandbox**: `dsh-owned` sessions no longer pass `--agent dsh-agy-mcp-executor` (since AGY 1.5.17, `--agent` sessions are billed at 4x quota) and run on the default agent (1x quota); tool boundaries are held by a fail-closed PreToolUse hook gate — each adapter pins `cwd` to `<DSH_HOME>/agy-cli/sandbox-v1/`, only allowlisted tool calls pass, and hook errors or tampered assets deny rather than widen access (`src/agy/hook-gate.ts`, new `AGY_HOOK_GATE_FAILED` error code). Image-bearing turns also run the default agent: the model opens this turn's staged image directory (name tagged `dsh-agy-image-`) through the built-in `view_file` tool, which the gate allows only for staged paths — so image turns no longer cost 4x quota and no `image-view` template is required.
 11. **Harness tag & cancellation-noise scrubbing in the text stream** (`src/provider/transform/sanitizer.ts`): text deltas from both one-shot and persistent paths pass through an incremental sanitizer before output, stripping 14 harness-internal tags and `context canceled` / `The request was cancelled by the client.` noise leaked into model text, recovering tags and phrases split across deltas while preserving legitimate text verbatim.
 
 ---
@@ -101,7 +101,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
 
 ### Install bundled Agent templates (optional)
 
-`dsh-owned` runs the default AGY agent behind the hook gate sandbox and no longer requires `mcp-executor`; `imageInput: 'experimental'` still needs the `image-view` template, and `mcp-executor` remains available for an explicit `agent`/fallback.
+`dsh-owned` runs the default AGY agent behind the hook gate sandbox for every turn, image-bearing ones included, so it needs neither the `mcp-executor` nor the `image-view` template; both remain available for an explicit `agent`/fallback. Installing them is optional: only an explicitly named template must exist on disk, and the shipped bundle names none.
 
 ```powershell
 npx dsh-agy-cli agents install mcp-executor --apply
@@ -141,12 +141,12 @@ Defaults below reflect `src/provider/config.ts` and `cordis.patch.yml` (Bundle e
 | `mcpAdaptiveBaseOnly` | `boolean` | `true` | Project base tools + `dsh_discover_tools` initially. |
 | `toolResultFoldThresholdBytes` | `number` (256–1048576) | `2048` | Fold historical tool outputs larger than this threshold. |
 | `promptCloak` | `boolean` | `true` | Soften blunt trigger patterns before sending. |
-| `imageInput` | `'off' \| 'experimental'` | `'experimental'` | Swaps to `image-view` only when the current turn has images. |
+| `imageInput` | `'off' \| 'experimental'` | `'experimental'` | `experimental` stages images only when the current turn carries them; the default agent reads them via `view_file` (the hook gate allows staged paths only). |
 | `sessionMode` | `'resume' \| 'full'` | `'full'` | `full` sends history; `resume` reuses AGY conversation with fingerprint check. |
 | `stdinMode` | `'hold' \| 'close'` | `'hold'` | Keep stdin open until `result` arrives to avoid premature turn cancellation. |
 | `transport` | `'one-shot' \| 'persistent'` | `'one-shot'` | Spawn per turn (`one-shot`) or reuse worker (`persistent`). |
-| `timeoutMs` | `number` (1–3600000) | `900000` (`180000` watchdog fallback) | Backstop wall-clock ceiling per request in ms. |
-| `idleTimeoutMs` | `number` (1–3600000) | `300000` | Inactivity budget re-armed per output line; must stay below `timeoutMs`. |
+| `timeoutMs` | `number` (0–3600000) | unset (omitted or `0`) | Optional wall-clock ceiling; a positive value enables tiered termination, omitted or `0` means no ceiling. |
+| `idleTimeoutMs` | `number` (0–3600000) | `1800000` (30 min) | Inactivity budget re-armed per output line; `0` disables it; no longer required to stay below `timeoutMs`. |
 | `tokenKeepaliveMs` | `number` (0–3600000) | `60000` | Credential Manager expiry check interval; `0` disables keep-alive. |
 
 ---
@@ -156,7 +156,7 @@ Defaults below reflect `src/provider/config.ts` and `cordis.patch.yml` (Bundle e
 - **Discovery timeouts**: `/status` uses `peekCatalog()` (non-blocking) and warms up at startup. If cold `agy models` takes longer than 10s, increase `modelDiscoveryTimeoutMs` (up to `30000`), click Refresh in the quota panel (`force: true`), or set `modelDiscovery: 'off'`.
 - **What is `EMPTY_RESPONSE`?**: In print mode, AGY soft-denies unapproved built-in tool confirmations and exits without text or tool calls. From `0.17.0`, the plugin records the session (5m TTL) and appends a one-shot hint at the tail of the next request in that session so the model replies directly or uses confirmation-free tools without breaking prefix cache.
 - **Why can't `agy` see DSH's skills directory?**: Global skills rely on `~/.gemini/config/skills.json` containing `~/.agents/skills` (auto-bootstrapped unless the file is malformed JSON — check DSH logs for `could not ensure AGY global skills config`). Project `.agents/skills` rely on workspace `cwd` and are only scanned by AGY when `--disable-slash-commands` is omitted; preset-backed modes (`dsh-owned` / `agentPreset`) pass `--disable-slash-commands` intentionally so DSH owns skills and tools.
-- **What are `history` image placeholders?**: Only images in the current turn are staged and trigger `image-view`. Earlier turns' images are cached under `<DSH_HOME>/agy-cli/image-cache` (14-day retention) and rendered as `[IMAGE_ATTACHMENT file=... media_type=... width=... height=... earlier_turn=cached]` (or `earlier_turn=unavailable` if unreadable/unsupported), keeping follow-up turns in text mode without failing on an old missing attachment.
+- **What are `history` image placeholders?**: Only images in the current turn are staged; the default agent reads them via `view_file` (the hook gate allows staged paths only). Earlier turns' images are cached under `<DSH_HOME>/agy-cli/image-cache` (14-day retention) and rendered as `[IMAGE_ATTACHMENT file=... media_type=... width=... height=... earlier_turn=cached]` (or `earlier_turn=unavailable` if unreadable/unsupported), keeping follow-up turns in text mode without failing on an old missing attachment.
 
 ---
 
@@ -167,6 +167,7 @@ npm ci --ignore-scripts
 npm run typecheck
 npm test        # full tsc build + test suite
 npm run verify  # typecheck + test + npm pack --dry-run
+npm run agy:pin # check the installed agy build: 0 in sync / 1 drifted / 2 unreadable
 ```
 
 ---
@@ -176,7 +177,7 @@ npm run verify  # typecheck + test + npm pack --dry-run
 | Item | Status |
 |---|---|
 | Models | Discovered at runtime from `agy models` (`src/agy/models.ts`); all discovered models visible |
-| Reasoning effort | `gemini-*` models accept `--effort`; `claude-*` omit it (`src/provider/agy.ts`) |
+| Reasoning effort | Effort sets are discovered from `agy models`, and `--effort` is passed per model; no `--effort` when a model advertises none (`src/provider/agy.ts`) |
 | Platform | Windows only (Windows Credential Manager, `taskkill /T`, console-free launcher) |
 | Credentials | Uses locally signed-in official AGY CLI quota; no API key required |
 | License | MIT (original copyright and git history preserved in `LICENSE`) |

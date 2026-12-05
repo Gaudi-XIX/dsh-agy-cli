@@ -1,16 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.19.0] - 2026-12-06
+
+> 0.18.1 未发布，并入本版：其修复随 0.19.0 一起发出。
+
+### Added
+
+- **推理强度改为按 AGY 目录动态发现，不再写死 `low`/`medium`/`high` 三档**（`src/agy/effort.ts`、`src/provider/config.ts`、`src/agy/models.ts`、`src/provider/agy.ts`、`src/web/router.ts`、`client/index.ts`）：此前 `reasoningEffort` 只接受这三档，模型 id 后缀也只认这三个，AGY 后来新增的 `xhigh`/`max` 无法表达。现在强度集合来自 `agy models` 的声明、按 base 模型聚合进 `ModelCatalogEntry.efforts`（`max` 只作透传，不进派生集），模型 id 末尾的 `-<effort>` 统一由 `splitModelEffort()` 拆分；默认强度 `deriveDefaultEffort()` 按「显式 override 命中 → 有 `high` 用 `high` → 仅一个可选值用它」推导，`reasoningEffort` 校验放宽为 1~64 字符，模型没有强度集时不传 `--effort`。`tests/models.test.mjs`、`tests/config.test.mjs`、`tests/web-router.test.mjs` 覆盖派生与透传。对应 `9860d6a`。
+
+- **`agy` 子进程环境单点化并钉住安装版本 1.5.19**（`src/agy/child-env.ts`、`src/agy/version-pin.ts`、`scripts/agy-pin.mjs`、`src/agy/process.ts`、`src/agy/persistent-transport.ts`、`src/agy/experimental-transport.ts`）：成因：2026-11-29 02:29 官方自动更新把本机 `agy` 1.5.16 换成 1.5.19——一条从 bash 拉起的 `agy` 继承了早于用户级 `setx AGY_CLI_DISABLE_AUTO_UPDATE` 的宿主环境，环境里没有锁键，后台更新因此重开；当时只有三条 provider spawn 路径硬编码了该键。现在 `AGY_CHILD_ENV` 单点持有五个子进程环境键（锁键 + 四个遥测禁用键），`buildAgyChildEnv()` 把它放在最后合并，任何调用方环境都改不回来，所有 `agy` spawn 统一走它；`PINNED_AGY_VERSION = '1.5.19'` 记录本仓核对过的构建，新增 `npm run agy:pin` 三态探针（一致 exit 0 / 漂移 exit 1 / 读不到 exit 2，读不到不报「无漂移」）。`tests/agy-child-env-single-source.test.mjs` 机械守卫锁键只允许出现在单点源文件。对应 `6eb31cb`。
+
+### Changed
+
+- **图片轮次改走默认 Agent，不再为看图换 4x 配额的专用预设**（`src/provider/agy.ts`、`src/agy/hook-gate.ts`、`src/agent-presets.ts`、`src/provider/image-bridge.ts`、`cordis.patch.yml`）：此前 `imageInput: 'experimental'` 的带图轮会换入 `dsh-agy-image-view` 预设；AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费，看图不该付这个价。现在带图轮与普通轮一样跑默认 Agent（1x），模型用内置 `view_file` 打开本轮暂存的图片目录（目录名带 `dsh-agy-image-` 标记）；hook 门禁新增唯一内置工具例外——`view_file` 且参数中出现暂存目录内的绝对路径才 allow，其余内置工具与暂存目录外的路径仍一律 deny，preflight 增加 allow/deny 双向探针；`agentTemplatesForRequest()` 对 `dsh-owned` 直接返回空，不再要求任何内置模板，随附 bundle 同步删掉残留的 `agent: dsh-agy-mcp-executor`。对应 `3bd8be4`、`9562bc0`。
 
 ### Fixed
 
-- **`DSH_HOME` 缺失不再静默回落 `~/.dsh`（改为 fail-fast，读路径降级）**（`src/dsh-home.ts`、`src/agy/overrides.ts`、`src/provider/image-bridge.ts`、`src/session/file-store.ts`、`src/doctor.ts`、`src/web/router.ts`）：此前 `DSH_HOME` 缺失或空白时，四条写路径（hook 门禁沙箱、runtime-overrides、历史图片缓存、会话映射）一律静默写进用户主目录 `~/.dsh`，其中两处模块级路径常量在 import 期就把回落钉死。现在 `DSH_HOME` 解析单点化到 `src/dsh-home.ts`：`dshHome()` 缺失即抛 `DshHomeUnresolvedError`（`code = 'DSH_HOME_UNRESOLVED'`，message 带两条修复出路与 `npx dsh-agy-cli doctor` 指引），读路径（overrides 读、doctor 诊断、registry 指纹读）降级而不抛；`RUNTIME_OVERRIDES_PATH` / `IMAGE_HISTORY_CACHE_DIR` 两个模块级常量改为 `agyRuntimeOverridesPath()` / `imageHistoryCacheDir()` 惰性求值，历史图片缓存拿不到数据根时包成 `IMAGE_STAGING_FAILED`；doctor 新增 `DSH_HOME_UNRESOLVED` 诊断，缺 home 时不再 spawn `dsh --dump-config`、不拼假 sessions 路径；`src/web/router.ts` 的宿主 patch 路径改走同一解析点。测试侧各写运行态的档自设 `mkdtemp` 数据根，新增 `tests/dsh-home.test.mjs` 与缺 env 子进程用例。对应提交待 ship 阶段生成（apply 段尚未提交）。
-
-## [0.18.1] - 2026-12-03
-
-### Fixed
+- **`DSH_HOME` 缺失不再静默回落 `~/.dsh`（改为 fail-fast，读路径降级）**（`src/dsh-home.ts`、`src/agy/overrides.ts`、`src/provider/image-bridge.ts`、`src/session/file-store.ts`、`src/doctor.ts`、`src/web/router.ts`）：此前 `DSH_HOME` 缺失或空白时，四条写路径（hook 门禁沙箱、runtime-overrides、历史图片缓存、会话映射）一律静默写进用户主目录 `~/.dsh`，其中两处模块级路径常量在 import 期就把回落钉死。现在 `DSH_HOME` 解析单点化到 `src/dsh-home.ts`：`dshHome()` 缺失即抛 `DshHomeUnresolvedError`（`code = 'DSH_HOME_UNRESOLVED'`，message 带两条修复出路与 `npx dsh-agy-cli doctor` 指引），读路径（overrides 读、doctor 诊断、registry 指纹读）降级而不抛；`RUNTIME_OVERRIDES_PATH` / `IMAGE_HISTORY_CACHE_DIR` 两个模块级常量改为 `agyRuntimeOverridesPath()` / `imageHistoryCacheDir()` 惰性求值，历史图片缓存拿不到数据根时包成 `IMAGE_STAGING_FAILED`；doctor 新增 `DSH_HOME_UNRESOLVED` 诊断，缺 home 时不再 spawn `dsh --dump-config`、不拼假 sessions 路径；`src/web/router.ts` 的宿主 patch 路径改走同一解析点。测试侧各写运行态的档自设 `mkdtemp` 数据根，新增 `tests/dsh-home.test.mjs` 与缺 env 子进程用例。对应 `6ca5e74`。
 
 - **dsh-owned 会话回查容忍 session-id 形态差异（中途切换模型不再整轮失败）**（`src/dsh/context.ts`、`src/doctor.ts`）：运行中的会话中途切到 agy 模型后，后续每轮都以 `DSH_SESSION_UNKNOWN` 失败、必须另开新会话；根因是宿主传入的 `sessionId` 可能呈 `session-<uuid>` 形态，而 sessions registry 的键是 `<uuid>`（反向亦然），原实现只按原串 `get()` 一次，未命中即判未知会话。现在未命中时按 raw / trimmed / 去掉 `session-` 前缀 / 补 `session-` 前缀四个候选再查：解析到同一个会话对象即采用，解析到两个不同会话仍 fail-closed 抛 `DSH_SESSION_INVALID`（不猜）。`DSH_SESSION_UNKNOWN` 与 `DSH_SESSION_INVALID` 的错误对象新增只读 `lookup` 诊断（`requestedFingerprint` = sha256 前 16 位、`requestedIdForm`、`candidateCount`、`matchedForm`），不含明文 session id。新增只读取证分支 `doctor --session-lookup <id>`：打印请求侧候选指纹与 `<DSH_HOME>/sessions` 下 registry 键指纹的比对结果与 `hit` / `ambiguous` 判定，供现场一条命令区分「id 形态不一致」与「宿主改道」两类归属。已知限制：诊断只解释未命中，不放宽信任边界——多候选时仍整轮失败，需人工按指纹定位。对应 `862f3f0`。
+
+- **ds-bot 改写 `sessionId` 后 DSH 信任链不再断裂**（`src/dsh/original-session.ts`、`src/index.ts`、`src/provider/agy.ts`）：ds-bot 会在 `llm/stream` waterfall 中把 `options.sessionId` 换成缓存亲和 handle `h:session:<54 位 hex>`，插件拿 handle 去查 DSH 会话会被判成未知会话。现在插件在 waterfall 最前面（`prepend`）用 `captureOriginalSessionId()` 按 `signal`/`messages`/`toolHistory` 记下宿主原始 id（WeakMap，不落盘），适配器再用 `restoreOriginalSessionId()` 还原成 sessionKey，信任校验与历史指纹都基于原 id。新增 3 个测试档（捕获、还原、安全回归）。对应 `43a5ce9`。
+
+- **插件 reload 期间不再拆掉正在用的 MCP bridge**（`src/mcp/bridge.ts`、`src/index.ts`、`src/mcp/agy-registration.ts`）：旧实例 cleanup 立即 `dispose()` 共享 bridge、新实例尚未接上，正在跑的轮次工具调用会断；`mcp_config.json` 写入的临时文件还会在 Windows 上被 AV/索引器短暂占用。现在 bridge 由 `ctx.root` 上的共享状态按 key（`agyConfigRoot` + `agySettingsRoot`）复用：`acquireDshMcpBridge()` 同输入直接返回活桥，输入变化才 dispose 重建；`releaseDshMcpBridge()` 延迟到下一个事件循环，给新实例留接续窗口；`dispose()` 置 `disposed` 标志且幂等，`active`/`inactiveReason` 改为派生 getter；cleanup 先清 `toolBridge` 再 release，避免命中残留活桥；写配置的 rename 抽出 `renameWithRetry()`（`RENAME_MAX_RETRIES = 12`、`RENAME_BACKOFF_MS = 40`，注释标明这两个数是实现约定、仓库内无实测出处）。新增 `tests/mcp-bridge-stability.test.mjs`、`tests/mcp-identity-single-source.test.mjs`。对应 `cc4b80f`、`fb27af8`、`1087e3b`。
+
+本版验证：`npm run verify` 全绿——`tsc --noEmit` 无错、`node --test` 619 项全通过（0 失败，46.0 s）、`npm pack --dry-run` 生成 119 文件 / 339.4 kB（0.19.0 tarball），整条 verify 58 s。
 
 ## [0.18.0] - 2026-11-30
 

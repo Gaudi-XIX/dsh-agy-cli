@@ -7,7 +7,7 @@
 
 > **先看你符不符合**：本机装好并登录官方 `agy` 就能用，已在 Windows 11 实测。没有 Antigravity 账号、想多账号轮换的，这插件不做。
 >
-> **你最该在意的账号安全**：每轮请求都由官方 `agy.exe` 自己发出、自己签名，不反代、不模拟协议、不改二进制，账号侧和你直接用官方客户端一样；凭据只留在本机。工具执行、权限审批、工作区沙箱仍归 DSH，每一步可见可拦。假死或断连默认 180 秒自动收尾，不卡死、不留孤儿进程。
+> **你最该在意的账号安全**：每轮请求都由官方 `agy.exe` 自己发出、自己签名，不反代、不模拟协议、不改二进制，账号侧和你直接用官方客户端一样；凭据只留在本机。工具执行、权限审批、工作区沙箱仍归 DSH，每一步可见可拦。无输出默认 30 分钟自动收尾（显式配置墙钟时按墙钟阶梯终止），不卡死、不留孤儿进程。
 
 **这个插件的核心职责：**
 
@@ -44,13 +44,13 @@
 
 | # | 机制边界 | 盘上实现依据 |
 |---|---|---|
-| 1 | 非网页逆向 | 通信基于 AGY 1.1.15 `stream-json` NDJSON 协议（`src/agy/persistent-transport.ts`），不解析网页流量。 |
+| 1 | 非网页逆向 | 通信基于 AGY 1.5.19 `stream-json` NDJSON 协议（`src/agy/persistent-transport.ts`），不解析网页流量。 |
 | 2 | 零二进制篡改 | 仅直接 `spawn` 官方 `agy.exe`（Windows 下经无黑框启动器 `bin/win32-x64/agy-launcher.exe` 透传句柄，不改写目标程序）。 |
 | 3 | 单账号原生合规 | 仅使用本机当前登录账号，不建号池、不做轮换，单一进程同一时刻只执行一个活跃 turn。 |
 | 4 | 公开参数合规接管 | `dsh-owned` 走默认 Agent + PreToolUse hook 门禁沙箱（`src/agy/hook-gate.ts`）停用默认内置工具；`agents/dsh-agy-mcp-executor.md` 模板（`excludeDefaultComponents: true`）保留作回退用途，不依赖私有逆向参数。 |
 | 5 | 凭据本地沙箱驻留 | 仅在检查/续期与面板查额时从 Windows Credential Manager 读取 `gemini:antigravity`（`src/agy/keepalive.ts`），不外传、不写入提示词或日志。 |
 | 6 | 全链路遥测切断 | 主进程与双 transport 启动子进程时统一注入 4 个禁用环境变量，阻断断网状态下的 Clearcut 每 5 秒无退避重试风暴（`src/agy/process.ts`、`src/agy/experimental-transport.ts`、`src/agy/persistent-transport.ts`）。 |
-| 7 | 180s 阶梯看门狗 | 超时后先发 stdin EOF 与取消信号并给予 3s 优雅退出宽限，未退出则执行 Windows `taskkill /t /f` 进程树强杀，避免孤儿进程占住端口或文件锁（`src/agy/process.ts`）。 |
+| 7 | 超时阶梯终止（墙钟可选） | 墙钟 `timeoutMs` 默认不挂、仅显式配置正数时生效：先发 stdin EOF 与取消信号并给 3s 优雅退出宽限，未退出则 `taskkill /t /f` 进程树强杀；没有墙钟时由空闲预算兜底（默认 30 分钟无输出），避免孤儿进程占住端口或文件锁（`src/agy/process.ts`）。 |
 | 8 | 历史指纹防错乱 | `resume` 模式每轮记录 DSH 历史前缀指纹，若历史被编辑、截断或压缩，立即丢弃旧会话并用完整历史重建，防止增量消息错位（`src/provider/agy.ts`）。 |
 
 ### 维度四 · 深度加固（人有我优）
@@ -64,9 +64,9 @@
 
 ---
 
-## 0.18.0 能力清单
+## 0.19.0 能力清单
 
-1. **进程看门狗（180s 超时 + 树杀优雅终止）**：`src/agy/process.ts` 默认设置 `DEFAULT_WATCHDOG_MS = 180_000`（未显式配置更长 `timeoutMs` 时生效），到期先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。
+1. **超时终止（墙钟可选 + 空闲兜底 + 树杀优雅终止）**：`src/agy/process.ts` 的墙钟 `timeoutMs` 默认不挂，省略或取 `0` 表示不设上限；空闲预算 `idleTimeoutMs` 默认 `1_800_000`（30 分钟无输出），每收到一行输出即重新计时，取 `0` 关闭；命中后先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。宿主代跑工具期间空闲计时暂停，工具返回后整份重计。
 2. **本地免登录配额统计（`npm run quota`）**：`src/quota/`（`discovery.ts`、`summary.ts`）配合 `scripts/check-quota.mjs` 实现无浏览器查额，自动扫描日志端口与进程 `csrf_token` 并通过本地 ConnectRPC 读取各模型剩余配额与重置倒计时。
 3. **批处理工具真接线（`apply_edits` / `read_slices`）**：批处理工具从原先仅在 Schema 投影层可见，已在 `src/mcp/bridge.ts` 接入真实调度执行路径，大模型可直接在单轮完成多文件原子替换或切片读取。本地执行受会话工作区写边界约束：取不到会话工作区时 fail-closed 拒写（不进入批处理入口），越界目标整体拒绝；显式设置 `DSH_AGY_ALLOW_OUTSIDE_CWD=1` 可关闭该边界。
 4. **全链路 transport 遥测禁用**：不仅主路径 `runProcess`，`experimental-transport.ts` 与 `persistent-transport.ts` 在 spawn 子进程时均强制注入 `DO_NOT_TRACK=1`、`ANTIGRAVITY_DISABLE_TELEMETRY=1`、`GOOGLE_CLOUD_DISABLE_TELEMETRY=1`、`DISABLE_TELEMETRY=1`，彻底根除断网时 Clearcut 每 5 秒重试风暴，并在启动失败时附着 `spawnStderrDetail`。
@@ -74,8 +74,8 @@
 6. **`EMPTY_RESPONSE` 会话级一次性兜底**：发生无文本且无工具调用的 `EMPTY_RESPONSE` 时标记当前会话（5 分钟 TTL，上限 64 个会话），同会话下一次请求自动在提示词末尾追加一次性文本回复引导，不改动稳定前缀以保住缓存命中，避免重复空转。
 7. **技能全量透传与原生发现**：`src/agy/skills-config.ts` 在插件启用时幂等更新 `~/.gemini/config/skills.json`，注入 `~/.agents/skills` 全量全局技能目录且完整保留用户原有 `entries` / `inherits`；项目级技能依靠工作区 `cwd` 原生发现 `.agents/skills`，不写技能白名单；无预设的主回合不传 `--disable-slash-commands`。
 8. **刷新额度联动模型目录与 `--mode` 冲突抑制**：面板刷新额度（`refresh-quota`）对模型发现传 `{ force: true }` 跳过 5 分钟 TTL 缓存与失败冷却，前端直接消费返回的新 `catalog` / `catalogModels` 字段；`--disable-slash-commands` 与 `--mode` 的参数冲突在 `one-shot` 与 `persistent` 两条 spawn 路径实现对称抑制。
-9. **模型发现期限、隐藏名单移除与图片预设按需门控**：移除旧 `DISCOVERY_AWAIT_MS` 4 秒硬期限，等待上限统一由配置项 `modelDiscoveryTimeoutMs`（默认 `10000` ms，范围 `100`~`30000` ms）控制；`/status` 改为 `peekCatalog()` peek-first 优先读缓存不阻塞，插件启动时触发后台预热；彻底移除 `hiddenModels` 手动隐藏名单，发现即显示；`dsh-agy-image-view` 预设改为仅本轮消息真实带图（`turnHasImages`）才换入，历史图不再把整轮锁进图片检查模式。
-10. **`dsh-owned` 默认 Agent + hook 门禁沙箱**：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`（AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费），改跑默认 Agent（1x 配额），工具边界改由 fail-closed 的 PreToolUse hook 门禁收紧——每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，只放行白名单工具调用，hook 自身错误与资产篡改一律拒绝而非放宽（`src/agy/hook-gate.ts`，新增 `AGY_HOOK_GATE_FAILED` 错误码）。
+9. **模型发现期限、隐藏名单移除与图片按需暂存**：移除旧 `DISCOVERY_AWAIT_MS` 4 秒硬期限，等待上限统一由配置项 `modelDiscoveryTimeoutMs`（默认 `10000` ms，范围 `100`~`30000` ms）控制；`/status` 改为 `peekCatalog()` peek-first 优先读缓存不阻塞，插件启动时触发后台预热；彻底移除 `hiddenModels` 手动隐藏名单，发现即显示；带图轮不再换入专用预设，历史图也不会把整轮锁进图片检查模式（见第 10 条）。
+10. **`dsh-owned` 默认 Agent + hook 门禁沙箱**：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`（AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费），改跑默认 Agent（1x 配额），工具边界改由 fail-closed 的 PreToolUse hook 门禁收紧——每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，只放行白名单工具调用，hook 自身错误与资产篡改一律拒绝而非放宽（`src/agy/hook-gate.ts`，新增 `AGY_HOOK_GATE_FAILED` 错误码）。带图轮同样跑默认 Agent：模型用内置 `view_file` 打开本轮暂存的图片目录（目录名带 `dsh-agy-image-` 标记），门禁只放行这类暂存路径，因此看图不再触发 4x 配额，也不再需要 `image-view` 模板。
 11. **正文流 harness 标签与取消噪声清洗**（`src/provider/transform/sanitizer.ts`）：one-shot 与 persistent 两条流式路径的 text-delta 在输出前过增量清洗器，剥掉模型正文里漏出的 14 种 harness 内部标签与 `context canceled` / `The request was cancelled by the client.` 取消噪声，跨 delta 切分的标签与短语会跨片恢复，合法文本逐字保留。
 
 ---
@@ -141,7 +141,7 @@ Get-Item "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-agy-cli" | Sel
 
 ### 安装 Bundled Agent 预设（可选）
 
-`dsh-owned` 默认走 AGY 默认 Agent + hook 门禁沙箱，不再需要 `mcp-executor` 模板；`imageInput: 'experimental'` 仍需 `image-view` 模板，`mcp-executor` 保留作显式 `agent`/回退用途。仅安装插件不会自动把内置 Agent 模板写入 AGY 目录，需要时执行一次模板安装，否则 AGY 会报未知 Agent：
+`dsh-owned` 默认走 AGY 默认 Agent + hook 门禁沙箱，带图轮也一样，不再需要 `mcp-executor` 或 `image-view` 模板；两个模板保留作显式 `agent`/回退用途，安装是可选动作。仅安装插件不会自动把内置 Agent 模板写入 AGY 目录，显式指定 `agent` 时才需要执行一次模板安装，否则 AGY 会报未知 Agent：
 
 ```powershell
 npx dsh-agy-cli agents list
@@ -195,12 +195,12 @@ npm run quota
 | `mcpAdaptiveBaseOnly` | `boolean` | `true` | 是否开启首轮仅下发基础工具 + `dsh_discover_tools` 按需挂载。 |
 | `toolResultFoldThresholdBytes` | `number`（256 ~ 1048576） | `2048` | 历史工具输出超过此字节数时触发首尾折叠摘要。 |
 | `promptCloak` | `boolean` | `true` | 下发前对易命中上游误拦截的短语与标识进行温和脱敏。 |
-| `imageInput` | `'off' \| 'experimental'` | `'experimental'` | 图片输入模式。`experimental` 仅在当前回合真带图时切入 `dsh-agy-image-view` 预设。 |
+| `imageInput` | `'off' \| 'experimental'` | `'experimental'` | 图片输入模式。`experimental` 仅在当前回合真带图时暂存图片，由默认 Agent 以 `view_file` 读取（hook 门禁只放行暂存目录内的路径）。 |
 | `sessionMode` | `'resume' \| 'full'` | `'full'` | 会话模式：`full` 每轮发送完整上下文；`resume` 复用 AGY 会话并校验历史指纹。 |
 | `stdinMode` | `'hold' \| 'close'` | `'hold'` | `hold` 保持 stdin 直到收到 `result` 结束帧（防中断回滚）；`close` 写完即关。 |
 | `transport` | `'one-shot' \| 'persistent'` | `'one-shot'` | 进程传输模式：`one-shot` 按轮拉起；`persistent` 实验性长驻复用 worker。 |
-| `timeoutMs` | `number`（1 ~ 3600000） | `900000`（`runProcess` 默认看门狗 180000） | 单次请求墙钟总上限（毫秒）；仅持续不停吐流的任务会触达，一般由下方静默超时判定。 |
-| `idleTimeoutMs` | `number`（1 ~ 3600000） | `300000`（5 分钟） | 无输出静默超时（毫秒），每收到一行输出自动续期；必须小于 `timeoutMs`。 |
+| `timeoutMs` | `number`（0 ~ 3600000） | 不设（省略或 `0`） | 可选墙钟上限；仅显式正数时按阶梯终止，省略或取 `0` 表示不设上限。 |
+| `idleTimeoutMs` | `number`（0 ~ 3600000） | `1800000`（30 分钟） | 无输出静默预算，每收到一行输出重新计时；取 `0` 关闭；不再要求小于 `timeoutMs`。 |
 | `tokenKeepaliveMs` | `number`（0 ~ 3600000） | `60000`（1 分钟） | 检查 Credential Manager 凭据寿命的周期；`0` 为禁用。 |
 
 ---
@@ -229,7 +229,7 @@ npm run quota
 
 ### 4. `history` 图占位符是什么？
 
-- **机制说明**：在 `imageInput: 'experimental'` 下，只有**当前这一轮新发的消息**带有的图片才会被临时落盘并切入 `dsh-agy-image-view` 预设读取。早先历史回合发过的图片不会每轮重复拷贝，也不会再把纯文本续聊轮次锁死在图片检查模式里。
+- **机制说明**：在 `imageInput: 'experimental'` 下，只有**当前这一轮新发的消息**带有的图片才会被临时落盘，由默认 Agent 用 `view_file` 读取（hook 门禁只放行暂存目录内的路径）。早先历史回合发过的图片不会每轮重复拷贝，也不会再把纯文本续聊轮次锁死在图片检查模式里。
 - **占位符格式**：历史图片会被物料化进稳定缓存目录 `<DSH_HOME>/agy-cli/image-cache`（默认保留 14 天），并在历史消息上下文中替换为纯文本占位符：
   - 缓存可用时：`[IMAGE_ATTACHMENT file=<绝对路径> media_type=<类型> width=<宽> height=<高> earlier_turn=cached]` —— 当后续模型确实需要回看早先某张图时，仍可按需读取该路径；
   - 当某张早期附件已失效、被删或格式不受支持时：`[IMAGE_ATTACHMENT media_type=<类型> width=<宽> height=<高> earlier_turn=unavailable]` —— 仅标记该图不可用，不会拖垮后续整段对话的正常推进。
