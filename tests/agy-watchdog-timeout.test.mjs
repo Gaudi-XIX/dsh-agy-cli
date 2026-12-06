@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -71,15 +71,25 @@ function isAlive(pid) {
 test('宽限期内自行退出则优雅路径收尾', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-graceful-'))
   try {
-    // hold 模式下取消信号 = stdin 关闭；子进程在 stdin end 后即退出，
-    // 应在宽限期（此处故意拉长）耗尽前优雅收尾。
+    // hold 模式下取消信号 = stdin 关闭；子进程忽略 SIGTERM、关 stdin 后 50ms 自行退出，
+    // 并 spawn 一个孙进程。结算返回时整棵树必须已经处理过，宽限定时器不得还挂着。
+    const pidFile = join(dir, 'grandchild.pid').replace(/\\/g, '/')
+    const grandchildPath = join(dir, 'grandchild.mjs')
+    writeFileSync(grandchildPath, 'setInterval(() => {}, 1000)\n')
     const childPath = join(dir, 'child.mjs')
     writeFileSync(childPath, `
+      import { spawn } from 'node:child_process'
+      import { writeFileSync } from 'node:fs'
+      const gc = spawn(process.execPath, ['${grandchildPath.replace(/\\/g, '/')}'], { stdio: 'ignore' })
+      writeFileSync('${pidFile}', String(gc.pid))
+      gc.unref()
+      process.on('SIGTERM', () => {})
       process.stdin.resume()
-      process.stdin.on('end', () => process.exit(0))
+      process.stdin.on('end', () => setTimeout(() => process.exit(0), 50))
       setInterval(() => {}, 1000)
     `)
     const { runProcess } = await import('../lib/agy/process.js')
+    const timersBefore = process.getActiveResourcesInfo().filter(name => name === 'Timeout').length
     const started = Date.now()
     const result = await runProcess({
       executable: process.execPath,
@@ -92,6 +102,16 @@ test('宽限期内自行退出则优雅路径收尾', async () => {
     assert.equal(result.termination, 'timeout')
     assert.equal(result.exitCode, 0)
     assert.ok(Date.now() - started < 20_000, 'graceful exit must not wait out the grace period')
+    // 30s 宽限定时器只有 sweepTree 会清：结算后还挂着 ⇒ 树杀没在结算前发起。
+    const timersAfter = process.getActiveResourcesInfo().filter(name => name === 'Timeout').length
+    assert.ok(timersAfter <= timersBefore, '结算返回时超时阶梯的树杀必须已发起（宽限定时器不得在结算后仍挂着）')
+    const gcPid = Number(readFileSync(pidFile, 'utf8').trim())
+    let alive = isAlive(gcPid)
+    for (let i = 0; i < 40 && alive; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+      alive = isAlive(gcPid)
+    }
+    assert.equal(alive, false, '结算返回时超时阶梯的树杀必须已发起（不得留下孙进程）')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -44,9 +44,35 @@ export const DEFAULT_WATCHDOG_MS = 180_000
  * `gracefulKillMs` so tests can drive the ladder deterministically.
  */
 export const WATCHDOG_GRACEFUL_MS = 3_000
+
+// The cancellation ladder is data, so the platform difference is testable
+// without spawning a process: cancel first (pipe EOF, plus SIGTERM on POSIX),
+// then a tree kill delayed by the caller's grace period — 0 kills at once.
+export type WatchdogActionKind = 'end-stdin' | 'signal-child' | 'tree-kill'
+
+export interface WatchdogAction {
+  readonly kind: WatchdogActionKind
+  readonly signal?: NodeJS.Signals
+  readonly delayMs?: number
+}
+
+export function watchdogPlan(platform: NodeJS.Platform, gracefulKillMs: number): readonly WatchdogAction[] {
+  const sweep: WatchdogAction = { kind: 'tree-kill', delayMs: gracefulKillMs }
+  return platform === 'win32'
+    ? [{ kind: 'end-stdin' }, sweep]
+    : [{ kind: 'end-stdin' }, { kind: 'signal-child', signal: 'SIGTERM' }, sweep]
+}
+
 /** Maps a termination to the code the retry classifier sees, so a silence kill
  * and a wall-clock kill are distinguishable in telemetry without changing the
  * DSH-facing code (`TIMEOUT` either way). */
+export function classifyTermination(
+  termination: ProcessTermination | undefined,
+  exitCode: number | null,
+  signal: NodeJS.Signals | null,
+): ProcessTermination {
+  return termination ?? (exitCode === 0 ? 'completed' : signal === null ? 'non-zero' : 'signaled')
+}
 
 export type AgyReasoningEffort = string
 
@@ -446,6 +472,21 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
     let lastOutputAtMs = startedAt
     let turnClosed = false
 
+    // The grace-period tree kill is armed by the watchdog but must also be
+    // reachable from `kill`, so the timer lives in this closure scope. The
+    // sweep runs at most once, clears the armed timer and kills the tree.
+    let gracefulTimer: ReturnType<typeof setTimeout> | undefined
+    let treeSweepStarted = false
+    const sweepTree = (): void => {
+      if (treeSweepStarted) return
+      treeSweepStarted = true
+      if (gracefulTimer !== undefined) {
+        clearTimeout(gracefulTimer)
+        gracefulTimer = undefined
+      }
+      terminateProcessTree(child)
+    }
+
     const deliver = (line: string): void => {
       stdoutLines.push(line)
       if (!turnClosed && resultSeen(line)) {
@@ -476,7 +517,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
 
     const kill = (reason: Exclude<ProcessTermination, 'completed' | 'non-zero' | 'signaled'>): void => {
       if (termination === undefined) termination = reason
-      if (!child.killed) terminateProcessTree(child)
+      if (!child.killed) sweepTree()
     }
 
     // `hold` keeps the request pipe open until the turn is over. Ending it
@@ -509,34 +550,29 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
     const gracefulKillMs = request.gracefulKillMs !== undefined && request.gracefulKillMs >= 0
       ? request.gracefulKillMs
       : WATCHDOG_GRACEFUL_MS
-    let gracefulTimer: ReturnType<typeof setTimeout> | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
-    // Graceful ladder on expiry: cancel first (close the request pipe — the
-    // stream-json "no next turn" cue — and signal the direct child), then
-    // escalate to a tree kill only when the process outlived the grace period,
-    // leaving no orphan behind. Armed only when the caller opted into a wall
-    // clock; without one this whole branch stays dormant.
+    // Graceful ladder on expiry, spelled out by `watchdogPlan`: cancel first
+    // (pipe EOF, plus SIGTERM on POSIX), then escalate to a tree kill once the
+    // grace period has passed, leaving no orphan behind. Armed only when the
+    // caller opted into a wall clock; without one this branch stays dormant.
     if (watchdogMs !== undefined) {
       timeout = setTimeout(() => {
         if (termination === undefined) termination = 'timeout'
-        // Cancel first: close the request pipe — the stream-json "no next turn"
-        // cue — and, on POSIX, signal the direct child with SIGTERM. On Windows
-        // child.kill() would already be TerminateProcess (the hard kill), so the
-        // pipe EOF is the only graceful cancel cue available there.
-        endStdin()
-        if (process.platform !== 'win32') {
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            // already dead — the close handler settles the run
+        for (const action of watchdogPlan(process.platform, gracefulKillMs)) {
+          if (action.kind === 'end-stdin') {
+            endStdin()
+            continue
           }
+          if (action.kind === 'signal-child') {
+            try {
+              child.kill(action.signal)
+            } catch {
+              // already dead — the close handler settles the run
+            }
+            continue
+          }
+          gracefulTimer = setTimeout(sweepTree, action.delayMs ?? 0)
         }
-        gracefulTimer = setTimeout(() => {
-          // Unconditional tree kill: the graceful signal may have taken down the
-          // direct child while a grandchild lingers — the tree sweep is what
-          // guarantees no orphan survives.
-          terminateProcessTree(child)
-        }, gracefulKillMs)
       }, watchdogMs)
     }
     // Idle watchdog: re-armed on every stdout/stderr chunk, so long reasoning
@@ -621,9 +657,10 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
       if (settled) return
       settled = true
       if (timeout !== undefined) clearTimeout(timeout)
-      // gracefulTimer is deliberately NOT cleared here: when the watchdog
-      // fired, the tree sweep must run even if the process exited on its own
-      // in between — that is what guarantees no orphan grandchild survives.
+      // Settle only after the grace-period tree kill has been started: when the
+      // watchdog fired, the sweep must run even if the process exited on its
+      // own in between — that is what guarantees no orphan grandchild survives.
+      if (gracefulTimer !== undefined) sweepTree()
       if (idle !== undefined) clearTimeout(idle)
       releaseIdleControl?.()
       request.signal?.removeEventListener('abort', abortListener)
@@ -646,8 +683,9 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
       settled = true
       endStdin()
       if (timeout !== undefined) clearTimeout(timeout)
-      // gracefulTimer stays armed here too, for the same orphan guarantee as
-      // in the error handler above.
+      // Same orphan guarantee as in the error handler above: settle only after
+      // the pending grace-period tree kill has been started.
+      if (gracefulTimer !== undefined) sweepTree()
       if (idle !== undefined) clearTimeout(idle)
       releaseIdleControl?.()
       request.signal?.removeEventListener('abort', abortListener)
@@ -677,8 +715,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
         ))
         return
       }
-      const finalTermination = termination
-        ?? (exitCode === 0 ? 'completed' : signal === null ? 'non-zero' : 'signaled')
+      const finalTermination = classifyTermination(termination, exitCode, signal)
       resolveResult({
         exitCode,
         signal,
