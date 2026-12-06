@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.2] - 2026-12-06
+
+### Changed
+
+- **发布链路恢复自动发布**：npm 侧的 Trusted Publisher 归属由旧仓库改为 `Gaudi-XIX/dsh-agy-cli`（工作流 `publish.yml`），GitHub Actions 的 OIDC 发布重新可用，不再依赖本地 `ALLOW_LOCAL_PUBLISH=1` 手动发版。本版即由该通道发布，用于验证归属修正后的信任链。对应 `5257ba7`。
+
 ## [0.19.1] - 2026-12-06
 
 ### Fixed
