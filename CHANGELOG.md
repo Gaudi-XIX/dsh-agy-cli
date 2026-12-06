@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1] - 2026-12-06
+
+### Fixed
+
+- **超时收尾在返回前结算，POSIX 上不再残留孙进程**（`src/agy/process.ts`、`tests/agy-watchdog-timeout.test.mjs`、新增 `tests/agy-timeout-ladder.test.mjs`）：超时阶梯到点先 `SIGTERM` 打父进程，父进程一死 `runProcess` 就返回，而末步树杀还挂在 `watchdogMs + gracefulKillMs` 的定时器上没跑，Linux 上孙进程留在原地等下一次清理；两条用例因此在 CI 上确定性红（一条 `exitCode` 为 null、`signal = SIGTERM`，一条的树杀断言只等 750 ms）。现在阶梯抽成纯函数 `watchdogPlan(platform, gracefulKillMs)`（末步树杀前固定先 `end-stdin`，POSIX 再 `SIGTERM`），结算判定抽成 `classifyTermination(...)`，所有结算与错误路径统一走幂等 `sweepTree()`——先清宽限定时器再树杀，保证返回前收干净；`terminateProcessTree` 的孙进程兜底原样保留（函数体 sha256 前后全等）。新增 5 组阶梯与结算断言；原红用例改为「忽略 SIGTERM 的 fixture + 结算时定时器不得仍挂着」，在 Windows 上也能确定性复现原红点。对应 `dc02cb8`。
+
+本版验证：`npm run verify` 全绿——`tsc --noEmit` 无错、`node --test` 624 项全通过（0 失败，44.6 s）、`npm pack --dry-run` 生成 119 文件 / 339.9 kB。
+
 ## [0.19.0] - 2026-12-06
 
 > 0.18.1 未发布，并入本版：其修复随 0.19.0 一起发出。
