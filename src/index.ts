@@ -414,7 +414,7 @@ export function apply(ctx: Context, config: ConfigType): void {
           },
         })
         if (cancelled) {
-          releaseDshMcpBridge(ctx.root, bridgeKey)
+          await releaseDshMcpBridge(ctx.root, bridgeKey)
           return
         }
         toolBridge = bridge
@@ -429,7 +429,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       return () => {
         cancelled = true
         toolBridge = undefined
-        releaseDshMcpBridge(ctx.root, bridgeKey)
+        return releaseDshMcpBridge(ctx.root, bridgeKey)
       }
     })
   }

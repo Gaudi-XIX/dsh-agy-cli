@@ -12,7 +12,7 @@ const DSH_VERSION = DSH_PACKAGE.slice(DSH_PACKAGE.lastIndexOf('@') + 1)
 const PROVIDER_SPEC = process.env.DSH_SMOKE_PROVIDER_SPEC?.trim()
 const COMMAND_TIMEOUT_MS = 3 * 60_000
 const DSH_INSTALL_TIMEOUT_MS = 10 * 60_000
-const DSH_MIN_NODE_MAJOR = 22
+const DSH_MIN_NODE_MAJOR = 24
 const OUTPUT_LIMIT_BYTES = 2 * 1024 * 1024
 const SCENARIOS = [
   { name: 'read', permissionMode: 'read-only', target: 'read-target.txt', expected: 'read-success' },

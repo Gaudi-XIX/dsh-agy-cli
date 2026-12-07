@@ -333,6 +333,8 @@ interface LiveBridge {
   readonly bridge: DshMcpBridge
   readonly inputs: BridgeInputs
   releaseTimer: ReturnType<typeof setTimeout> | undefined
+  releasePromise: Promise<void> | undefined
+  resolveRelease: (() => void) | undefined
 }
 
 interface RootBridgeState {
@@ -386,9 +388,15 @@ function sameBridgeInputs(left: BridgeInputs, right: BridgeInputs): boolean {
 }
 
 function clearReleaseTimer(live: LiveBridge): void {
-  if (live.releaseTimer === undefined) return
-  clearTimeout(live.releaseTimer)
-  live.releaseTimer = undefined
+  if (live.releaseTimer !== undefined) {
+    clearTimeout(live.releaseTimer)
+    live.releaseTimer = undefined
+  }
+  if (live.resolveRelease !== undefined) {
+    live.resolveRelease()
+    live.releasePromise = undefined
+    live.resolveRelease = undefined
+  }
 }
 
 export function dshMcpBridgeKey(
@@ -425,19 +433,44 @@ export async function acquireDshMcpBridge(
   }
 
   const bridge = await startDshMcpBridge({ ...options, identity })
-  state.live.set(key, { bridge, inputs, releaseTimer: undefined })
+  state.live.set(key, {
+    bridge,
+    inputs,
+    releaseTimer: undefined,
+    releasePromise: undefined,
+    resolveRelease: undefined,
+  })
   return bridge
 }
 
-export function releaseDshMcpBridge(root: object, key: string): void {
+export function releaseDshMcpBridge(root: object, key: string): Promise<void> {
   const state = bridgeStateOf(root)
   const live = state.live.get(key)
-  if (live === undefined || live.releaseTimer !== undefined) return
+  if (live === undefined) return Promise.resolve()
+  if (live.releaseTimer !== undefined) return live.releasePromise ?? Promise.resolve()
+
+  let resolveRelease: () => void = () => {}
+  const releasePromise = new Promise<void>(resolve => {
+    resolveRelease = resolve
+  })
+  live.releasePromise = releasePromise
+  live.resolveRelease = resolveRelease
   live.releaseTimer = setTimeout(() => {
-    if (state.live.get(key) !== live) return
+    if (state.live.get(key) !== live || live.releaseTimer === undefined) {
+      resolveRelease()
+      live.releasePromise = undefined
+      live.resolveRelease = undefined
+      return
+    }
+    live.releaseTimer = undefined
     state.live.delete(key)
-    void live.bridge.dispose().catch(() => {})
+    void live.bridge.dispose().catch(() => {}).finally(() => {
+      resolveRelease()
+      live.releasePromise = undefined
+      live.resolveRelease = undefined
+    })
   }, 0)
+  return releasePromise
 }
 
 /**

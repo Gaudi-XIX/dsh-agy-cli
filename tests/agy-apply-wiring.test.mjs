@@ -187,6 +187,11 @@ function readJson(path) {
   }
 }
 
+function hasDshAllowRule(agySettingsRoot) {
+  const allow = readJson(join(agySettingsRoot, 'settings.json'))?.permissions?.allow
+  return Array.isArray(allow) && allow.some(rule => typeof rule === 'string' && rule.startsWith('mcp(dsh/'))
+}
+
 before(() => {
   assert.equal(homedir(), tmpHome, 'the test home must be the mkdtemp sandbox')
 })
@@ -271,7 +276,7 @@ test('C3 (agy + reject): wantsBridge is false, so no route and no mcp_config.jso
   assert.ok(!existsSync(mcpConfigPath(dirs.agyConfig)))
 })
 
-test('C4 (agy + dsh-owned): mounts template-check and bridge effects, AgyAdapter', { skip }, () => {
+test('C4 (agy + dsh-owned): mounts template-check and bridge effects, AgyAdapter', { skip }, async () => {
   sandboxFor('c4-effects')
   const webServer = fakeWebServer()
   const { ctx, state } = fakeContext({ webServer })
@@ -280,7 +285,7 @@ test('C4 (agy + dsh-owned): mounts template-check and bridge effects, AgyAdapter
   assert.equal(state.effectCount, 2)
   assert.equal(state.adapters.length, 1)
   assert.ok(state.adapters[0].adapter instanceof AgyAdapter)
-  for (const disposer of state.disposers) disposer()
+  await Promise.all(state.disposers.map(disposer => disposer()))
 })
 
 test('C4 (agy + dsh-owned): bridge lifecycle writes mcp_config.json and is removed again', { skip }, async () => {
@@ -303,14 +308,17 @@ test('C4 (agy + dsh-owned): bridge lifecycle writes mcp_config.json and is remov
   assert.equal(entry.headers['x-dsh-owner'], 'dsh-agy-cli')
   assert.match(entry.headers.authorization, /^Bearer [0-9a-f]{64}$/)
 
+  await waitFor(() => hasDshAllowRule(dirs.agySettings), 'the DSH allow rule in settings.json')
+
   assert.equal(state.disposers.length, 2)
-  for (const disposer of state.disposers) disposer()
+  await Promise.all(state.disposers.map(disposer => disposer()))
 
   await waitFor(() => !webServer.routes.has(mcpPath), 'the MCP route to be released')
   await waitFor(
     () => readJson(configPath)?.mcpServers?.dsh === undefined,
     'mcpServers.dsh to be removed',
   )
+  await waitFor(() => !hasDshAllowRule(dirs.agySettings), 'the DSH allow rule to be removed from settings.json')
 })
 
 test('renameWithRetry M1: two EPERM then success retries with 40/80ms backoff', { skip }, async () => {
