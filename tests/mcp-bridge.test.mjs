@@ -228,6 +228,7 @@ test('the bridge asks the registry as the session agent, not as the global layer
       sessionController: { async resolveAgent() { return agent } },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('session-scope')
     const path = new URL(bridge.url).pathname
@@ -273,6 +274,7 @@ test('the bridge resolves the session controller late, so a later mount is not l
       sessionControllerLookup: () => (mounted ? { async resolveAgent() { return agent } } : undefined),
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('session-late')
 
@@ -310,6 +312,7 @@ test('the bridge rejects a call that violates the advertised schema before the h
       sessionController: { async resolveAgent() { return { agent: { id: 'a' } } } },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('session-args')
     const path = new URL(bridge.url).pathname
@@ -433,7 +436,7 @@ test('AGY MCP registration writes an owned entry and preserves foreign servers',
       mcpServers: { someoneElse: { type: 'stdio', command: 'npx' } },
     }), 'utf8')
 
-    await registerAgyMcpServer({ url: 'http://127.0.0.1:1234/x', token: 'tok' }, { configRoot: root })
+    await registerAgyMcpServer({ url: 'http://127.0.0.1:1234/x', token: 'tok' }, { configRoot: root, settingsRoot: root })
     const written = JSON.parse(await readFile(configPath, 'utf8'))
     assert.ok(written.mcpServers.someoneElse, 'foreign entry survives')
     const entry = written.mcpServers[AGY_MCP_SERVER_NAME]
@@ -441,7 +444,7 @@ test('AGY MCP registration writes an owned entry and preserves foreign servers',
     assert.equal(entry.headers.authorization, 'Bearer tok')
     assert.ok(isOwnedEntry(entry), 'entry is attributed to this plugin')
 
-    const removed = await unregisterAgyMcpServer({ configRoot: root })
+    const removed = await unregisterAgyMcpServer({ configRoot: root, settingsRoot: root })
     assert.equal(removed, true)
     const after = JSON.parse(await readFile(configPath, 'utf8'))
     assert.equal(after.mcpServers[AGY_MCP_SERVER_NAME], undefined)
@@ -458,7 +461,7 @@ test('AGY MCP cleanup leaves a foreign server that happens to be named dsh', asy
     await writeFile(configPath, JSON.stringify({
       mcpServers: { [AGY_MCP_SERVER_NAME]: { type: 'http', url: 'http://example.test/mcp' } },
     }), 'utf8')
-    const removed = await unregisterAgyMcpServer({ configRoot: root })
+    const removed = await unregisterAgyMcpServer({ configRoot: root, settingsRoot: root })
     assert.equal(removed, false)
     const after = JSON.parse(await readFile(configPath, 'utf8'))
     assert.ok(after.mcpServers[AGY_MCP_SERVER_NAME], 'user-managed server is not deleted')
@@ -473,8 +476,8 @@ test('AGY settings are written one directory above the MCP config, not beside it
   // the same rule one level up does. Writing both into one root looks correct
   // on disk and then auto-denies every MCP call in headless mode.
   //
-  // Only `settingsRoot` is overridden, so this pins the *default* relationship
-  // between the two roots rather than whatever a fixture passes in.
+  // Both roots are passed explicitly here, so this pins where each file goes:
+  // the settings under the settings root, never beside the MCP config.
   const cliRoot = await mkdtemp(join(tmpdir(), 'agy-cli-root-'))
   const settingsRoot = await mkdtemp(join(tmpdir(), 'agy-settings-root-'))
   try {
@@ -530,6 +533,7 @@ test('the bridge executes a tool through the host pipeline with the resolved age
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     assert.equal(bridge.active, true)
 
@@ -588,6 +592,7 @@ test('the bridge reports an error result instead of throwing when a tool fails',
       sessionController: { async resolveAgent() { return { agent: { id: 'a' } } } },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('s1')
     const path = new URL(bridge.url).pathname
@@ -639,6 +644,7 @@ test('the bridge falls back to agentsLookup when sessionController rejects with 
       }),
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('session-subagent-1')
     const path = new URL(bridge.url).pathname
@@ -866,6 +872,7 @@ test('the bridge routes apply_edits end-to-end and rolls back on failure', async
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
       // The session workspace is host state: without it the batch tool must refuse.
       workspaceRootLookup: () => root,
     })
@@ -916,6 +923,7 @@ test('the bridge routes apply_edits end-to-end and rolls back on failure', async
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bare.setSession('session-batch')
     const bareCall = args => postRoute(bareServer, new URL(bare.url).pathname, bare.endpoint.token, JSON.stringify({
@@ -958,6 +966,7 @@ test('the bridge resolves the workspace root through the session keys (R1)', asy
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
       // The host knows the session under the DSH id only; AGY's own
       // `_meta.sessionId` is a different value.
       workspaceRootLookup: (key) => (key === 'session-batch' ? root : undefined),
@@ -992,6 +1001,7 @@ test('the bridge fails closed when no session key names a workspace root (R1)', 
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
       // Neither the AGY conversation id nor the DSH session id is known here.
       workspaceRootLookup: (key) => (key === 'session-other' ? root : undefined),
     })
@@ -1026,6 +1036,7 @@ test('the bridge routes read_slices end-to-end', async () => {
       },
       serverVersion: '1.0.0',
       agyConfigRoot: root,
+      agySettingsRoot: root,
     })
     bridge.setSession('session-slices')
     const path = new URL(bridge.url).pathname

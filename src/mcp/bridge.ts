@@ -124,8 +124,9 @@ export interface DshMcpBridgeOptions {
   readonly agyConfigRoot?: string | undefined
   /**
    * Overrides the AGY settings root. `agySettingsRoot()` is the production
-   * default (the outer directory); this knob only exists so a test can
-   * keep both files in one temporary directory.
+   * default (the outer directory); this knob only exists so a test can keep
+   * both files in one temporary directory. `agyConfigRoot` above only affects
+   * `mcp_config.json` — it never decides where `settings.json` lives.
    */
   readonly agySettingsRoot?: string | undefined
   readonly logger?: (message: string) => void

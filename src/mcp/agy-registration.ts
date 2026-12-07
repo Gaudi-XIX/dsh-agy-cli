@@ -57,9 +57,10 @@ export interface AgyMcpRegistrationOptions {
   /** Overrides the AGY MCP-config root; tests pass a temporary directory. */
   readonly configRoot?: string
   /**
-   * Overrides the AGY settings root. Settings and MCP config live one level
-   * apart, so this is a separate knob; defaulting it to `configRoot` keeps
-   * single-directory test fixtures working.
+   * Overrides the AGY settings root; defaults to {@link agySettingsRoot}. The
+   * two roots are parent and child by default but never derive from each
+   * other: this one decides where `settings.json` lives, `configRoot` where
+   * `mcp_config.json` lives.
    */
   readonly settingsRoot?: string
   readonly logger?: (message: string) => void
@@ -111,7 +112,7 @@ function mcpConfigPath(options: AgyMcpRegistrationOptions): string {
 }
 
 function settingsPath(options: AgyMcpRegistrationOptions): string {
-  return join(options.settingsRoot ?? options.configRoot ?? agyConfigRoot(), 'settings.json')
+  return join(options.settingsRoot ?? agySettingsRoot(), 'settings.json')
 }
 
 async function readConfig(path: string): Promise<Record<string, unknown>> {
