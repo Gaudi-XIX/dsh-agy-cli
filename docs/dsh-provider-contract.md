@@ -95,7 +95,7 @@ Mock 默认关闭，实际 bundle route 为 `agy`；`agy-mock` 仅作为测试�
 
 - 将 `system` 和 text/reasoning message blocks 按固定 role marker 序列化为 `-p` Prompt。
 - 将 `step_update.step_update.text_delta` 实时发为 `text-delta`，并以 `result.response` 补齐没有增量的输出。
-- 以最终 `result.usage` 为准发出一次 usage；仅有 `totalTokens` 时暂按输入压力保守计入。
+- 本轮用量只取 `step_update.usage`；`result.usage` 是整段会话累计，只进 `cumulativeUsage` 遥测，永不作为本轮用量。没有分次用量时**不发** usage 事件——宿主契约里 usage 是可选项（见上方 `usage?`），缺失＝未知；报 0 会被当成「本轮只花 0」的真实读数。
 - 将 AGY 非零退出、超时、取消、解析失败和非 `SUCCESS` 状态映射为稳定 `LlmError.code`。
 
 默认 `toolPolicy: reject` 显式拒绝非空 DSH tools、image blocks、temperature、maxTokens、stop 和未支持的采样语义，避免静默丢弃。显式 `toolPolicy: agy-owned` 时只忽略 DSH tool schemas，继续以文本 Prompt 调用 AGY；该模式不生成 DSH tool chunks，AGY 内部工具仍由 AGY 独占。

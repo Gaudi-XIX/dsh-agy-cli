@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.3] - 2026-12-10
+
+### Fixed
+
+- **无 step 用量时不再把 `result.usage`（会话累计）当本轮用量上报**（`src/provider/agy.ts`、`src/agy/log.ts`、`tests/observability.test.mjs`、`tests/persistent-adapter-stream.test.mjs`）：此前两条取值链（打印路径与常驻路径）在只有 `result` 事件带 usage 的流上把整段会话累计当本轮用量发出，宿主按轮累加 ⇒ 用量随轮次线性放大（同源实现实测 28 倍）。现在两条取值链只认 `step_update.usage`；没有分次用量就**不发** usage 事件（缺失＝未知，不发 0）；`result.usage` 改名 `cumulativeUsageRaw`，只经 `recordCumulativeUsageTelemetry` 写 `cumulativeUsage` 遥测，该写入与本轮用量是否存在解耦。顺带删除不可达的兜底死分支，`AgyUsageSource` 收敛为 `'step'`（落盘白名单只放 `'step'`，历史记录里已废弃的取值标记在写出/落盘时按未知字段丢弃）。新增打印/常驻两条 result-only 回归（断言零 usage 事件 + `usage`/`usageSource`/`cacheHit` undefined + 累计量仍进遥测）。对应提交待 ship 阶段生成（apply 阶段未提交，ship 阶段回填）。
+
 ## [0.19.2] - 2026-12-06
 
 ### Changed

@@ -893,13 +893,13 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
   }, {
     dshContext: trustedDshContext(),
     runAgyProcess: fakeRunner([
-      { event: 'step_update', step_update: { text_delta: 'intermediate text must not leak' } },
+      { event: 'step_update', step_update: { text_delta: 'intermediate text must not leak', usage: { totalTokens: 17 } } },
       {
         event: 'result',
         result: {
           status: 'SUCCESS',
           response: '{"kind":"tool_call","name":"read_file","arguments":{"path":"fixture.txt"}}',
-          usage: { totalTokens: 17 },
+          usage: { totalTokens: 23 },
         },
       },
     ], captured),

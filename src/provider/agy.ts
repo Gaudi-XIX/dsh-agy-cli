@@ -68,7 +68,6 @@ import {
   type AgyProtocolFailureDetail,
   type AgyProtocolResponseShape,
   type AgyTelemetry,
-  type AgyUsageSource,
 } from '../agy/log.js'
 import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from '../agy/errors.js'
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
@@ -822,21 +821,22 @@ export function mapAgyUsage(raw: Record<string, unknown>): TokenUsage {
   }
 }
 
-function recordUsageTelemetry(
-  telemetry: AgyTelemetry,
-  usage: TokenUsage,
-  source: AgyUsageSource,
-  cumulativeRaw: Record<string, unknown> | undefined,
-): void {
-  telemetry.usageSource = source
+function recordStepUsageTelemetry(telemetry: AgyTelemetry, usage: TokenUsage): void {
+  telemetry.usageSource = 'step'
   telemetry.usage = addUsage(telemetry.usage, usage)
-  if (cumulativeRaw !== undefined) telemetry.cumulativeUsage = mapAgyUsage(cumulativeRaw)
   const cacheRead = usage.cacheReadTokens
   if (cacheRead !== undefined) {
     telemetry.cacheHit = cacheRead > 0
     const denominator = usage.inputTokens + cacheRead
     telemetry.cacheTokenShare = denominator > 0 ? cacheRead / denominator : 0
   }
+}
+
+function recordCumulativeUsageTelemetry(
+  telemetry: AgyTelemetry,
+  raw: Record<string, unknown> | undefined,
+): void {
+  if (raw !== undefined) telemetry.cumulativeUsage = mapAgyUsage(raw)
 }
 
 function asLlmError(error: unknown): LlmError {
@@ -1783,7 +1783,7 @@ export class AgyAdapter extends LlmAdapter {
     // than delivering the partial text already streamed.
     let lastResultError: string | undefined
     let latestStepUsage: Record<string, unknown> | undefined
-    let resultUsage: Record<string, unknown> | undefined
+    let cumulativeUsageRaw: Record<string, unknown> | undefined
     // One consolidated reasoning block records the bridged tool steps, so the
     // transcript shows what AGY did without the host replaying any of it.
     let mcpStepsOpen = false
@@ -1826,7 +1826,7 @@ export class AgyAdapter extends LlmAdapter {
           telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
           telemetry.eventCount += 1
           telemetry.eventCategoryCounts[eventCategoryOf(event)] += 1
-          resultUsage = res?.usage as Record<string, unknown> | undefined
+          cumulativeUsageRaw = res?.usage as Record<string, unknown> | undefined
         }
         if (ev === 'step_update' && mcpToolsEnabled) {
           const step = mcpToolStepOf(event)
@@ -1883,12 +1883,9 @@ export class AgyAdapter extends LlmAdapter {
     }
     const mcpCloseLine = mcpStepCount > 0 ? reasoningCloseLine(mcpStepCount) : ''
     mcpStepsText = `${mcpStepsText}${mcpCloseLine}`
-    const selectedUsage = latestStepUsage ?? resultUsage
-    const usageSource: AgyUsageSource | undefined = latestStepUsage !== undefined
-      ? 'step'
-      : selectedUsage === undefined ? undefined : 'result-fallback'
-    const attemptUsage = selectedUsage === undefined ? undefined : mapAgyUsage(selectedUsage)
-    if (attemptUsage !== undefined) recordUsageTelemetry(telemetry, attemptUsage, usageSource!, resultUsage)
+    const attemptUsage = latestStepUsage === undefined ? undefined : mapAgyUsage(latestStepUsage)
+    if (attemptUsage !== undefined) recordStepUsageTelemetry(telemetry, attemptUsage)
+    recordCumulativeUsageTelemetry(telemetry, cumulativeUsageRaw)
     if (toolProtocol !== undefined) {
       if (finalResponse === undefined) {
         throw new ToolProtocolError(TOOL_PROTOCOL_RESPONSE_INVALID_CODE, 'missing final response')
@@ -2592,8 +2589,7 @@ export class AgyAdapter extends LlmAdapter {
     // than delivering the partial text already streamed.
     let lastResultError: string | undefined
     let latestStepUsage: Record<string, unknown> | undefined
-    let resultUsage: Record<string, unknown> | undefined
-    let fallbackUsage: Record<string, unknown> | undefined
+    let cumulativeUsageRaw: Record<string, unknown> | undefined
     let conversationMismatch = false
     let activeConversationId: string | undefined
     let permissionRequested = false
@@ -2725,7 +2721,7 @@ export class AgyAdapter extends LlmAdapter {
           finalResponse = responseOf(event)
           finalStatus = statusOf(event)
           telemetry.finalStatus = finalStatus
-          resultUsage = usageOf(event)
+          cumulativeUsageRaw = usageOf(event)
           // The `result` event can carry AGY's own failure detail under
           // `error` (e.g. its AGY_ERROR trailer with `"retryable": true`).
           // Without this, `finalErrorDetail` stays empty and a failed turn
@@ -2740,7 +2736,6 @@ export class AgyAdapter extends LlmAdapter {
         }
         const usage = usageOf(event)
         if (usage !== undefined && event.event === 'step_update') latestStepUsage = usage
-        else if (usage !== undefined && event.event !== 'result') fallbackUsage = usage
       }
       await processPromise
     } catch (error) {
@@ -2753,12 +2748,9 @@ export class AgyAdapter extends LlmAdapter {
       options.signal?.removeEventListener('abort', forwardAbort)
     }
 
-    const selectedUsage = latestStepUsage ?? fallbackUsage ?? resultUsage
-    const usageSource: AgyUsageSource | undefined = latestStepUsage !== undefined
-      ? 'step'
-      : selectedUsage === undefined ? undefined : 'result-fallback'
-    const attemptUsage = selectedUsage === undefined ? undefined : mapAgyUsage(selectedUsage)
-    if (attemptUsage !== undefined) recordUsageTelemetry(telemetry, attemptUsage, usageSource!, resultUsage)
+    const attemptUsage = latestStepUsage === undefined ? undefined : mapAgyUsage(latestStepUsage)
+    if (attemptUsage !== undefined) recordStepUsageTelemetry(telemetry, attemptUsage)
+    recordCumulativeUsageTelemetry(telemetry, cumulativeUsageRaw)
 
     if (conversationMismatch) return { retryWithFullPrompt: true }
     if (permissionRequested) {

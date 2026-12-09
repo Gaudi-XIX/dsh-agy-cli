@@ -65,7 +65,9 @@ test('AgyAdapter emits redacted structured lifecycle metadata', async () => {
   assert.equal(completed.modelDiscoverySource, 'static')
   assert.equal(completed.processAttemptCount, 1)
   assert.equal(completed.retryMaxRetries, 5)
-  assert.deepEqual(completed.usage, { inputTokens: 2, outputTokens: 0 })
+  assert.equal(completed.usage, undefined)
+  assert.equal(completed.usageSource, undefined)
+  assert.deepEqual(completed.cumulativeUsage, { inputTokens: 2, outputTokens: 0 })
   assert.match(completed.conversationFingerprint, /^[0-9a-f]{16}$/)
   assert.equal(completed.conversationId, undefined)
   assert.equal(completed.eventCount, 3)
@@ -135,6 +137,49 @@ test('AgyAdapter charges step usage and keeps cumulative result usage as telemet
   assert.equal(completed?.cacheHit, true)
   assert.equal(completed?.cacheTokenShare, 2 / 9)
 })
+
+test('AgyAdapter charges no turn usage when only cumulative result usage is present', async () => {
+  const logs = []
+  const chunks = []
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'agy-owned',
+    modelDiscovery: 'off',
+  }, {
+    logger: record => logs.push(record),
+    runAgyProcess: async request => {
+      request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
+        step_type: 'agent_response',
+        text_delta: 'turn text',
+      } }))
+      request.onStdoutLine?.(JSON.stringify({ event: 'result', result: {
+        status: 'SUCCESS',
+        response: 'turn text',
+        usage: { input_tokens: 12, output_tokens: 4, cache_read_tokens: 8 },
+      } }))
+      return result()
+    },
+  })
+
+  for await (const chunk of adapter.stream({
+    provider: 'agy-test',
+    model: 'gemini-test',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'usage' }] }],
+  })) chunks.push(chunk)
+
+  assert.equal(chunks.some(chunk => chunk.type === 'usage'), false)
+  const completed = logs.at(-1)
+  assert.equal(completed.event, 'agy.request.completed')
+  assert.equal(completed.usage, undefined)
+  assert.equal(completed.usageSource, undefined)
+  assert.equal(completed.cacheHit, undefined)
+  assert.deepEqual(completed.cumulativeUsage, {
+    inputTokens: 12,
+    outputTokens: 4,
+    cacheReadTokens: 8,
+  })
+})
+
 
 test('failed AGY requests log safe process diagnostics', async () => {
   const logs = []

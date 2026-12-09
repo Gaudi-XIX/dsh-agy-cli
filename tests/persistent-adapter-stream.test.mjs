@@ -557,3 +557,41 @@ test('a cancelled turn drops the transport cancellation string but still stands 
     'first slice. second slice.',
   )
 })
+
+test('AgyAdapter charges no turn usage for cumulative result usage on the persistent path', async () => {
+  const logs = []
+  const lines = [
+    STEP({
+      conversation_id: 'conv-persistent-cumulative',
+      step_index: 1,
+      state: 'DONE',
+      step_type: 'agent_response',
+      text_delta: 'only text',
+    }),
+    RESULT,
+  ]
+  const { transport } = pendingTransport(lines)
+  const adapter = new AgyAdapter({
+    enabled: true,
+    provider: 'agy',
+    model: 'gemini-3.8-flash',
+    toolPolicy: 'dsh-owned',
+    sessionMode: 'resume',
+    transport: 'persistent',
+    imageInput: undefined,
+  }, {
+    dshContext: trustedDshContext(),
+    resolveToolBridge: () => liveBridge(),
+    persistentTransport: transport,
+    logger: record => logs.push(record),
+  })
+
+  const chunks = await collect(adapter.stream(baseRequest()))
+
+  assert.equal(chunks.some(chunk => chunk.type === 'usage'), false)
+  const completed = logs.at(-1)
+  assert.equal(completed.usage, undefined)
+  assert.equal(completed.usageSource, undefined)
+  assert.deepEqual(completed.cumulativeUsage, { inputTokens: 120, outputTokens: 12 })
+})
+

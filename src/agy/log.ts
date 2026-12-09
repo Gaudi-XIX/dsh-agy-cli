@@ -51,7 +51,7 @@ export type AgyBridgeOutcome =
 
 export type AgyRequestMode = 'full' | 'bootstrap' | 'delta' | 'full-fallback'
 export type AgyDispatchKind = 'cold' | 'persistent'
-export type AgyUsageSource = 'step' | 'result-fallback'
+export type AgyUsageSource = 'step'
 
 export type AgyCarrierValidation =
   | 'recipient-rejected'
@@ -727,9 +727,7 @@ export function sanitizeAgyLogRecord(record: AgyLogRecord): AgyLogRecord {
     ...(record.errorCode === undefined ? {} : { errorCode: redactText(record.errorCode, 128) }),
     ...(record.finalStatus === undefined ? {} : { finalStatus: redactText(record.finalStatus, 128) }),
     ...(record.finalResultRaw === undefined ? {} : { finalResultRaw: redactText(record.finalResultRaw, 1_024) }),
-    ...(record.usageSource === 'step' || record.usageSource === 'result-fallback'
-      ? { usageSource: record.usageSource }
-      : {}),
+    ...(record.usageSource === 'step' ? { usageSource: record.usageSource } : {}),
     ...(safeCumulativeUsage === undefined ? {} : { cumulativeUsage: safeCumulativeUsage }),
     ...(record.cacheHit === undefined ? {} : { cacheHit: record.cacheHit === true }),
     ...(record.cacheTokenShare === undefined
