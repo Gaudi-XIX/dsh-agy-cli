@@ -1,10 +1,10 @@
 /**
  * Register the DSH tool bridge as an MCP server inside the AGY CLI.
  *
- * AGY keeps its MCP server table in its own config root
- * (`~/.gemini/antigravity-cli/gemini-root-config/`, see {@link agyConfigRoot})
- * and its settings one level above that root (see {@link agySettingsRoot}), so
- * this is the one place where the plugin writes outside the DSH profile.
+ * AGY keeps its MCP server table in the shared config root
+ * (`~/.gemini/config/`, see {@link agyConfigRoot}) and its settings under the
+ * CLI data root (see {@link agySettingsRoot}), so this is the one place where
+ * the plugin writes outside the DSH profile.
  * Three rules keep that honest:
  *
  * 1. every write is attributed — the entry is named and tagged by this plugin,
@@ -58,9 +58,8 @@ export interface AgyMcpRegistrationOptions {
   readonly configRoot?: string
   /**
    * Overrides the AGY settings root; defaults to {@link agySettingsRoot}. The
-   * two roots are parent and child by default but never derive from each
-   * other: this one decides where `settings.json` lives, `configRoot` where
-   * `mcp_config.json` lives.
+   * two roots are independent: this one decides where `settings.json` lives,
+   * `configRoot` where `mcp_config.json` lives.
    */
   readonly settingsRoot?: string
   readonly logger?: (message: string) => void
@@ -69,28 +68,31 @@ export interface AgyMcpRegistrationOptions {
 /**
  * The directory AGY reads `mcp_config.json` and `agents/` from.
  *
- * It is the `gemini-root-config` child of the CLI data directory. `agy mcp
- * list`, `agy agents`, and `agy mcp add` all read and write this nested root —
- * verified by adding a server with the CLI and watching only the nested copy
- * change on disk.
+ * It is the `config` child of the `~/.gemini` directory — not the CLI data
+ * directory, and not the old nested `gemini-root-config` path. Verified on
+ * 1.5.28 with isolated home directories: a config placed only in
+ * `~/.gemini/config` is listed by `agy mcp list`, a template placed only in
+ * `~/.gemini/config/agents` is listed by `agy agents`, and the nested copies
+ * are ignored ("No MCP servers configured.").
  *
- * `HOME`/`USERPROFILE` overrides do not relocate this either: the CLI resolves
- * it through the Windows known-folder API, so tests must pass `configRoot`
- * rather than trying to sandbox the process environment.
+ * `HOME`/`USERPROFILE` do relocate it on 1.5.28, so a process-environment
+ * sandbox works; tests still pass `configRoot` so they never touch the real
+ * user config.
  */
 export function agyConfigRoot(): string {
   const explicit = process.env.DSH_AGY_CONFIG_ROOT
   if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim()
-  return join(homedir(), '.gemini', 'antigravity-cli', 'gemini-root-config')
+  return join(homedir(), '.gemini', 'config')
 }
 
 /**
  * The directory AGY reads `settings.json` from.
  *
- * Settings live one level *above* the MCP config, not beside it. Measured with
- * a signed probe rule: a rule added to the nested `settings.json` never reaches
- * the `Allow:[...]` table AGY logs at startup, while the same rule added to the
- * outer file shows up immediately. Only the outer file is ever loaded.
+ * Settings live under the CLI data root (`~/.gemini/antigravity-cli/`), not in
+ * the MCP config root. Measured with a signed probe rule: a rule added beside
+ * `mcp_config.json` never reaches the `Allow:[...]` table AGY logs at startup,
+ * while the same rule added to this file shows up immediately. Only this file
+ * is ever loaded.
  *
  * Getting this wrong is silent in the worst way: the nested file looks correct
  * on disk, and every MCP tool call is then auto-denied in headless mode. AGY

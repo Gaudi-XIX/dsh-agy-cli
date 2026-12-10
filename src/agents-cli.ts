@@ -33,7 +33,7 @@ Presets: ${AGENT_PRESET_IDS.join(', ')}
 
 Examples:
   npx dsh-agy-cli agents list
-  npx dsh-agy-cli agents install read-only --dir ~/.gemini/antigravity-cli/gemini-root-config/agents
+  npx dsh-agy-cli agents install read-only --dir ~/.gemini/config/agents
   npx dsh-agy-cli agents install workspace-write --apply --backup
 `
 }

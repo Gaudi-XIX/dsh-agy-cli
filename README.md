@@ -44,7 +44,7 @@
 
 | # | 机制边界 | 盘上实现依据 |
 |---|---|---|
-| 1 | 非网页逆向 | 通信基于 AGY 1.5.19 `stream-json` NDJSON 协议（`src/agy/persistent-transport.ts`），不解析网页流量。 |
+| 1 | 非网页逆向 | 通信基于 AGY 1.5.28 `stream-json` NDJSON 协议（`src/agy/persistent-transport.ts`），不解析网页流量。 |
 | 2 | 零二进制篡改 | 仅直接 `spawn` 官方 `agy.exe`（Windows 下经无黑框启动器 `bin/win32-x64/agy-launcher.exe` 透传句柄，不改写目标程序）。 |
 | 3 | 单账号原生合规 | 仅使用本机当前登录账号，不建号池、不做轮换，单一进程同一时刻只执行一个活跃 turn。 |
 | 4 | 公开参数合规接管 | `dsh-owned` 走默认 Agent + PreToolUse hook 门禁沙箱（`src/agy/hook-gate.ts`）停用默认内置工具；`agents/dsh-agy-mcp-executor.md` 模板（`excludeDefaultComponents: true`）保留作回退用途，不依赖私有逆向参数。 |
@@ -149,7 +149,7 @@ npx dsh-agy-cli agents install mcp-executor --apply
 npx dsh-agy-cli agents install image-view --apply
 ```
 
-默认写入 `~/.gemini/antigravity-cli/gemini-root-config/agents`（可通过 `--dir` 指定目录，加 `--backup` 可先备份同名旧模板）。
+默认写入 `~/.gemini/config/agents`（可通过 `--dir` 指定目录，加 `--backup` 可先备份同名旧模板）。
 
 ### 诊断自检（零额度消耗）
 

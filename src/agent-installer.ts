@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import {
   getAgentPreset,
@@ -10,21 +9,19 @@ import {
   type AgentPreset,
   type AgentPresetId,
 } from './agent-presets.js'
+import { agyConfigRoot } from './mcp/agy-registration.js'
 
 /**
  * Where the AGY CLI discovers agent templates.
  *
- * This is `gemini-root-config/agents`, not `~/.gemini/config/agents`: the CLI
- * keeps a second, differently-populated `agents` directory under its data root
- * and only scans this one (`agy agents` lists a template added here and ignores
- * one removed from the other). `DSH_AGY_CONFIG_ROOT` mirrors
- * {@link agyConfigRoot} in `mcp/agy-registration.ts`, so pointing AGY at
- * another root moves both the MCP table and the templates together.
+ * This is `agents/` under {@link agyConfigRoot}, i.e. `~/.gemini/config/agents`
+ * by default. Verified on 1.5.28 with isolated home directories: a template
+ * placed only there is listed by `agy agents`, while one placed only under the
+ * CLI data root's nested `agents/` directory is ignored. Deriving it from
+ * `agyConfigRoot()` keeps the MCP table and the templates on the same root,
+ * including `DSH_AGY_CONFIG_ROOT` overrides.
  */
-export const DEFAULT_AGENT_DIRECTORY = join(
-  process.env.DSH_AGY_CONFIG_ROOT?.trim() || join(homedir(), '.gemini', 'antigravity-cli', 'gemini-root-config'),
-  'agents',
-)
+export const DEFAULT_AGENT_DIRECTORY = join(agyConfigRoot(), 'agents')
 
 export type AgentInstallAction = 'create' | 'unchanged' | 'conflict' | 'backup-and-create'
 

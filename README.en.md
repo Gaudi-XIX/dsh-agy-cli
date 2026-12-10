@@ -44,7 +44,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 | # | Boundary | Source implementation |
 |---|---|---|
-| 1 | No web-to-API reverse engineering | Uses AGY 1.5.19 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
+| 1 | No web-to-API reverse engineering | Uses AGY 1.5.28 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
 | 2 | Zero binary tampering | Only spawns the official `agy.exe` (launched via `bin/win32-x64/agy-launcher.exe` on Windows to suppress console flashes without altering the target binary). |
 | 3 | Single-account compliance | Uses only the locally signed-in account; no pooling or rotation, one active turn per AGY process. |
 | 4 | Compliant takeover via public parameters | `dsh-owned` disables built-in components via the default agent behind a PreToolUse hook gate sandbox (`src/agy/hook-gate.ts`); the `agents/dsh-agy-mcp-executor.md` template (`excludeDefaultComponents: true`) is kept as a fallback. |
@@ -108,7 +108,7 @@ npx dsh-agy-cli agents install mcp-executor --apply
 npx dsh-agy-cli agents install image-view --apply
 ```
 
-Templates write into `~/.gemini/antigravity-cli/gemini-root-config/agents` (use `--backup` to keep existing files). Run `npx dsh-agy-cli doctor --profile desktop` to verify setup without spending quota.
+Templates write into `~/.gemini/config/agents` (use `--backup` to keep existing files). Run `npx dsh-agy-cli doctor --profile desktop` to verify setup without spending quota.
 
 ---
 

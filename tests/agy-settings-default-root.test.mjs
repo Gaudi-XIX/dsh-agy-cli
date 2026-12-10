@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, test } from 'node:test'
 
 // The bug this locks: registration naming no root wrote `settings.json` into the
@@ -57,10 +57,11 @@ test('unregistering clears the allow rule from the default settings root', async
   assert.equal(settings.permissions, undefined)
 })
 
-test('the default settings root is the parent of the default config root', async () => {
+test('the default roots are the AGY config and CLI data directories', async () => {
   delete process.env[CONFIG_ENV]
   delete process.env[SETTINGS_ENV]
   const { agyConfigRoot, agySettingsRoot } = await import('../lib/mcp/agy-registration.js')
 
-  assert.equal(dirname(agyConfigRoot()), agySettingsRoot())
+  assert.equal(agyConfigRoot(), join(homedir(), '.gemini', 'config'))
+  assert.equal(agySettingsRoot(), join(homedir(), '.gemini', 'antigravity-cli'))
 })

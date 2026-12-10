@@ -12,7 +12,7 @@
  * gates compatibility, this file records the exact expected build.
  */
 
-export const PINNED_AGY_VERSION = '1.5.19'
+export const PINNED_AGY_VERSION = '1.5.28'
 
 export interface AgyVersionPin {
   pinned: string

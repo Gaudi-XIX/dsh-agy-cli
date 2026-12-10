@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.4] - 2026-12-10
+
+### Changed
+
+- **agy 安装版本钉到 1.5.28，MCP 注册根改用 AGY 真实读取的共享配置目录**（`src/agy/version-pin.ts`、`src/mcp/agy-registration.ts`、`src/agent-installer.ts`、`tests/agy-settings-default-root.test.mjs`、`README.md`、`README.en.md`）：官方更新端点已把 Stable 滚到 1.5.28（1.5.27 无独立下载源），本机 `agy update` 升到 1.5.28 后在隔离 home 下重测路径——`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`，`agy agents` 只扫 `~/.gemini/config/agents`，旧嵌套的 `~/.gemini/antigravity-cli/gemini-root-config` 被忽略（"No MCP servers configured."）。此前能工作是因为本机 `.gemini` 与 `antigravity-cli` 两个符号链接指向同一物理目录；现在注册根默认改为真实路径 `~/.gemini/config`，agent 模板目录由 `agyConfigRoot()` 派生，换机器不再依赖符号链接。entry 继续用 `type: http` + `url`（1.5.28 实测两种键都读，`url` 与现有断言及企业 MCP allowlist 口径一致），settings 仍在 `~/.gemini/antigravity-cli/settings.json`；`PINNED_AGY_VERSION` 同步为 1.5.28。对应提交待 ship 阶段生成（2026-12-10 本地 commit）。
+
 ## [0.19.3] - 2026-12-10
 
 ### Fixed
