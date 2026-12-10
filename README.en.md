@@ -64,7 +64,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 ---
 
-## Capabilities added through 0.19.0
+## Capabilities (through 0.19.4)
 
 1. **Timeout termination (optional wall clock + idle backstop + tree-kill escalation)** (`src/agy/process.ts`): `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin EOF + a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination. The idle clock pauses while the host runs a tool and re-arms on the full budget afterwards.
 2. **Local no-login quota sniffer (`npm run quota`)** (`src/quota/`, `scripts/check-quota.mjs`): Reads ports from local CLI logs and `csrf_token` from the running `language_server` process to query local ConnectRPC quota endpoints.
@@ -77,6 +77,9 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 9. **Discovery deadline, hide-list removal & turn-scoped image staging**: Removes the hardcoded 4s `DISCOVERY_AWAIT_MS` deadline in favor of `modelDiscoveryTimeoutMs` (default 10s, min 100 / max 30000), uses peek-first `/status` + startup warm-up, removes `hiddenModels` completely (discovered models are always visible), and keeps image-bearing turns on the default agent (see item 10) so history images no longer lock a turn into image-inspection mode.
 10. **`dsh-owned` default agent + hook-gate sandbox**: `dsh-owned` sessions no longer pass `--agent dsh-agy-mcp-executor` (since AGY 1.5.17, `--agent` sessions are billed at 4x quota) and run on the default agent (1x quota); tool boundaries are held by a fail-closed PreToolUse hook gate — each adapter pins `cwd` to `<DSH_HOME>/agy-cli/sandbox-v1/`, only allowlisted tool calls pass, and hook errors or tampered assets deny rather than widen access (`src/agy/hook-gate.ts`, new `AGY_HOOK_GATE_FAILED` error code). Image-bearing turns also run the default agent: the model opens this turn's staged image directory (name tagged `dsh-agy-image-`) through the built-in `view_file` tool, which the gate allows only for staged paths — so image turns no longer cost 4x quota and no `image-view` template is required.
 11. **Harness tag & cancellation-noise scrubbing in the text stream** (`src/provider/transform/sanitizer.ts`): text deltas from both one-shot and persistent paths pass through an incremental sanitizer before output, stripping 14 harness-internal tags and `context canceled` / `The request was cancelled by the client.` noise leaked into model text, recovering tags and phrases split across deltas while preserving legitimate text verbatim.
+12. **Per-turn usage only** (`src/provider/agy.ts`, `src/agy/log.ts`): both usage paths now read only `step_update.usage`. When a stream carries usage solely on the `result` event, no usage event is emitted at all — missing means unknown, never zero — while the cumulative figure still goes to `cumulativeUsage` telemetry. This stops the host from charging the whole conversation's cumulative usage as a single turn (28x inflation was measured in the upstream implementation).
+13. **Quota panel follows the Windows system proxy and classifies failures** (`src/web/quota-proxy.ts`, `src/web/quota-failure.ts`, `src/web/router.ts`): proxy resolution is `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` → Windows WinINET (`ProxyEnable` / `ProxyServer`, 30s cache; `DSH_AGY_SYSTEM_PROXY_DISABLE=1` opts out). Failures are classified into `unauthorized`, `forbidden`, `timeout`, `proxy-connect`, `dns`, and `server`, with an actionable hint instead of one generic error.
+14. **MCP registration root matches what AGY actually reads** (`src/mcp/agy-registration.ts`): `agy mcp list` reads only `~/.gemini/config/mcp_config.json` and `agy agents` scans only `~/.gemini/config/agents`, so the registration root now defaults to that real path; `settings.json` falls back to `agySettingsRoot()` (`~/.gemini/antigravity-cli/settings.json`) instead of landing beside the MCP config. No more reliance on coincidental symlinks.
 
 ---
 
@@ -88,7 +91,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 npx @deepseek-ai/dsh plugin --profile desktop add dsh-agy-cli
 ```
 
-Requires Windows, Node ≥ 20, and a locally signed-in official `agy` CLI (`>= 1.1.15`).
+Requires Windows, Node ≥ 20, and a locally signed-in official `agy` CLI. The build is pinned at `PINNED_AGY_VERSION = 1.5.28`; `npm run agy:pin` checks it (0 in sync / 1 drifted / 2 unreadable).
 
 ### Local development via Junction / `link:`
 
@@ -119,7 +122,7 @@ cd F:\defws\dsh-agy-cli
 npm run quota
 ```
 
-Scans the latest `cli-*.log` files under `~/.gemini/antigravity-cli/log/` (override via `AGY_QUOTA_LOG_DIR`) for HTTP ports, extracts `csrf_token` from the running `language_server` process on Windows, and queries local ConnectRPC `GetUserStatus` / `RetrieveUserQuotaSummary`.
+Scans the latest `cli-*.log` files under `~/.gemini/antigravity-cli/log/` (override via `AGY_QUOTA_LOG_DIR`) for HTTP ports, extracts `csrf_token` from the running `language_server` process on Windows, and queries local ConnectRPC `GetUserStatus` / `RetrieveUserQuotaSummary`. Quota RPCs need an HTTPS CONNECT tunnel: proxy resolution is `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` → Windows WinINET system proxy (30s cache, `DSH_AGY_SYSTEM_PROXY_DISABLE=1` to disable). Failures are classified as `unauthorized`, `forbidden`, `timeout`, `proxy-connect`, `dns`, or `server`, with a matching next step in the panel.
 
 > **Verification boundary**: Log/token/ConnectRPC parsing is covered by unit test fixtures; end-to-end execution against a live port requires an active signed-in `agy` process and has not been verified in headless CI.
 

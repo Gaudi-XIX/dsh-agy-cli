@@ -4,11 +4,15 @@
 
 ### Changed
 
-- **agy 安装版本钉到 1.5.28，MCP 注册根改用 AGY 真实读取的共享配置目录**（`src/agy/version-pin.ts`、`src/mcp/agy-registration.ts`、`src/agent-installer.ts`、`tests/agy-settings-default-root.test.mjs`、`README.md`、`README.en.md`）：官方更新端点已把 Stable 滚到 1.5.28（1.5.27 无独立下载源），本机 `agy update` 升到 1.5.28 后在隔离 home 下重测路径——`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`，`agy agents` 只扫 `~/.gemini/config/agents`，旧嵌套的 `~/.gemini/antigravity-cli/gemini-root-config` 被忽略（"No MCP servers configured."）。此前能工作是因为本机 `.gemini` 与 `antigravity-cli` 两个符号链接指向同一物理目录；现在注册根默认改为真实路径 `~/.gemini/config`，agent 模板目录由 `agyConfigRoot()` 派生，换机器不再依赖符号链接。entry 继续用 `type: http` + `url`（1.5.28 实测两种键都读，`url` 与现有断言及企业 MCP allowlist 口径一致），settings 仍在 `~/.gemini/antigravity-cli/settings.json`；`PINNED_AGY_VERSION` 同步为 1.5.28。对应提交待 ship 阶段生成（2026-12-10 本地 commit）。
+- **agy 安装版本钉到 1.5.28，MCP 注册根改用 AGY 真实读取的共享配置目录**（`src/agy/version-pin.ts`、`src/mcp/agy-registration.ts`、`src/agent-installer.ts`、`tests/agy-settings-default-root.test.mjs`、`README.md`、`README.en.md`）：官方更新端点已把 Stable 滚到 1.5.28（1.5.27 无独立下载源），本机 `agy update` 升到 1.5.28 后在隔离 home 下重测路径——`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`，`agy agents` 只扫 `~/.gemini/config/agents`，旧嵌套的 `~/.gemini/antigravity-cli/gemini-root-config` 被忽略（"No MCP servers configured."）。此前能工作是因为本机 `.gemini` 与 `antigravity-cli` 两个符号链接指向同一物理目录；现在注册根默认改为真实路径 `~/.gemini/config`，agent 模板目录由 `agyConfigRoot()` 派生，换机器不再依赖符号链接。entry 继续用 `type: http` + `url`（1.5.28 实测两种键都读，`url` 与现有断言及企业 MCP allowlist 口径一致），settings 仍在 `~/.gemini/antigravity-cli/settings.json`；`PINNED_AGY_VERSION` 同步为 1.5.28。对应 `bd547b2`。
 
-## [0.19.3] - 2026-12-10
+- **额度面板改读 Windows 系统代理，失败按原因分类**（`src/web/quota-proxy.ts`、`src/web/quota-failure.ts`、`src/web/router.ts`、`tests/quota-proxy.test.mjs`、`tests/quota-failure.test.mjs`、`tests/quota-panel-system-proxy.test.mjs`）：面板取额度只读 `HTTPS_PROXY` 环境变量，开着系统代理但没设环境变量的机器取不到额度，且失败被压成一句笼统错误。现在解析顺序为环境变量（`HTTPS_PROXY`／`HTTP_PROXY`／`ALL_PROXY`）→ Windows WinINET（读 `ProxyEnable`／`ProxyServer`，支持 `host:port` 与 `http=host:port;https=…` 两种写法，`ProxyOverride` 放行直连）；失败拆成 `unauthorized`／`forbidden`／`timeout`／`proxy-connect`／`dns`／`server` 六类并按类给出下一步。真机探针 `proxySource=wininet`、`proxy=127.0.0.1:12450`、1995 ms。对应 `f6f7b70`。
 
-### Fixed
+- **注册时 `settings.json` 落回 AGY 自己的 settings 根**（`src/mcp/agy-registration.ts`、`src/mcp/bridge.ts`、`tests/agy-settings-default-root.test.mjs`）：只给了 config root 的注册调用把 `settingsPath` 回落到 `configRoot`，`settings.json` 被写在 `mcp_config.json` 旁边——headless AGY 从不读那个位置，每次 MCP 调用都被自动拒绝。现在回落到 `agySettingsRoot()`，`mcpConfigPath` 仍留在 `configRoot`；双根测试夹具把两个根分别沙箱化。对应 `9790ef6`。
+
+- **CI 钉住 DSH 0.2.2-rc.5，bridge 释放改为等待完成**（`.github/workflows/ci.yml`、`src/mcp/bridge.ts`、`src/index.ts`、`scripts/dsh-permission-matrix-smoke.mjs`、`tests/agy-apply-wiring.test.mjs`）：自包含 smoke 与权限矩阵钉到 `@deepseek-ai/dsh@0.2.2-rc.5`（该版本要求 `node>=24.9.0`，故 smoke 矩阵收敛到 Node 24）；bridge 的释放定时器改为带 `releasePromise` 的可等待路径，测试在写盘落地后才断言。对应 `f943ef1`。
+
+### Fixed（0.19.3 未单独发布，并入本版）
 
 - **无 step 用量时不再把 `result.usage`（会话累计）当本轮用量上报**（`src/provider/agy.ts`、`src/agy/log.ts`、`tests/observability.test.mjs`、`tests/persistent-adapter-stream.test.mjs`）：此前两条取值链（打印路径与常驻路径）在只有 `result` 事件带 usage 的流上把整段会话累计当本轮用量发出，宿主按轮累加 ⇒ 用量随轮次线性放大（同源实现实测 28 倍）。现在两条取值链只认 `step_update.usage`；没有分次用量就**不发** usage 事件（缺失＝未知，不发 0）；`result.usage` 改名 `cumulativeUsageRaw`，只经 `recordCumulativeUsageTelemetry` 写 `cumulativeUsage` 遥测，该写入与本轮用量是否存在解耦。顺带删除不可达的兜底死分支，`AgyUsageSource` 收敛为 `'step'`（落盘白名单只放 `'step'`，历史记录里已废弃的取值标记在写出/落盘时按未知字段丢弃）。新增打印/常驻两条 result-only 回归（断言零 usage 事件 + `usage`/`usageSource`/`cacheHit` undefined + 累计量仍进遥测）。对应 `e544c42`。
 

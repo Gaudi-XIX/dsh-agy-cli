@@ -64,7 +64,7 @@
 
 ---
 
-## 0.19.0 能力清单
+## 能力清单（0.19.4）
 
 1. **超时终止（墙钟可选 + 空闲兜底 + 树杀优雅终止）**：`src/agy/process.ts` 的墙钟 `timeoutMs` 默认不挂，省略或取 `0` 表示不设上限；空闲预算 `idleTimeoutMs` 默认 `1_800_000`（30 分钟无输出），每收到一行输出即重新计时，取 `0` 关闭；命中后先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。宿主代跑工具期间空闲计时暂停，工具返回后整份重计。
 2. **本地免登录配额统计（`npm run quota`）**：`src/quota/`（`discovery.ts`、`summary.ts`）配合 `scripts/check-quota.mjs` 实现无浏览器查额，自动扫描日志端口与进程 `csrf_token` 并通过本地 ConnectRPC 读取各模型剩余配额与重置倒计时。
@@ -77,6 +77,9 @@
 9. **模型发现期限、隐藏名单移除与图片按需暂存**：移除旧 `DISCOVERY_AWAIT_MS` 4 秒硬期限，等待上限统一由配置项 `modelDiscoveryTimeoutMs`（默认 `10000` ms，范围 `100`~`30000` ms）控制；`/status` 改为 `peekCatalog()` peek-first 优先读缓存不阻塞，插件启动时触发后台预热；彻底移除 `hiddenModels` 手动隐藏名单，发现即显示；带图轮不再换入专用预设，历史图也不会把整轮锁进图片检查模式（见第 10 条）。
 10. **`dsh-owned` 默认 Agent + hook 门禁沙箱**：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`（AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费），改跑默认 Agent（1x 配额），工具边界改由 fail-closed 的 PreToolUse hook 门禁收紧——每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，只放行白名单工具调用，hook 自身错误与资产篡改一律拒绝而非放宽（`src/agy/hook-gate.ts`，新增 `AGY_HOOK_GATE_FAILED` 错误码）。带图轮同样跑默认 Agent：模型用内置 `view_file` 打开本轮暂存的图片目录（目录名带 `dsh-agy-image-` 标记），门禁只放行这类暂存路径，因此看图不再触发 4x 配额，也不再需要 `image-view` 模板。
 11. **正文流 harness 标签与取消噪声清洗**（`src/provider/transform/sanitizer.ts`）：one-shot 与 persistent 两条流式路径的 text-delta 在输出前过增量清洗器，剥掉模型正文里漏出的 14 种 harness 内部标签与 `context canceled` / `The request was cancelled by the client.` 取消噪声，跨 delta 切分的标签与短语会跨片恢复，合法文本逐字保留。
+12. **本轮用量只认分次用量，会话累计不再冒充**（`src/provider/agy.ts`、`src/agy/log.ts`）：此前只有 `result` 事件带 usage 的流会把整段会话累计当本轮用量上报，宿主按轮累加后用量随轮次线性放大。现在两条取值链（打印路径与常驻路径）只认 `step_update.usage`，没有分次用量就不发 usage 事件（缺失＝未知，不发 0）；`result.usage` 改名 `cumulativeUsageRaw`，只进 `cumulativeUsage` 遥测，不再影响本轮计费口径。
+13. **额度面板走 Windows 系统代理并按原因报错**（`src/web/quota-proxy.ts`、`src/web/quota-failure.ts`）：解析顺序为 `HTTPS_PROXY`／`HTTP_PROXY`／`ALL_PROXY` 环境变量 → WinINET 系统代理（`ProxyEnable`／`ProxyServer`，支持 `host:port` 与 `http=host:port;https=…`，`ProxyOverride` 放行直连）；失败拆成 `unauthorized`／`forbidden`／`timeout`／`proxy-connect`／`dns`／`server` 六类，面板按类给下一步而不是一句笼统错误。
+14. **MCP 注册根改为 AGY 真实读取的共享配置目录**（`src/mcp/agy-registration.ts`）：`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`、`agy agents` 只扫 `~/.gemini/config/agents`，注册根默认改为该真实路径，agent 模板目录由 `agyConfigRoot()` 派生；`settings.json` 回落到 `agySettingsRoot()`（`~/.gemini/antigravity-cli/settings.json`），不再写进 MCP 配置目录旁边，换机器不再依赖符号链接。
 
 ---
 
@@ -86,7 +89,7 @@
 
 - **操作系统**：Windows（实测 Windows 11）。
 - **Node.js**：`>= 20`。
-- **官方客户端**：本机已安装并登录 Google Antigravity CLI（`agy --version >= 1.1.15`）。
+- **官方客户端**：本机已安装并登录 Google Antigravity CLI。插件按 `PINNED_AGY_VERSION = 1.5.28` 核对构建，用 `npm run agy:pin` 可自查（一致 exit 0／漂移 exit 1／读不到 exit 2）。
 
 ### 运行前置：`DSH_HOME`
 
@@ -174,6 +177,8 @@ npm run quota
 1. 扫描 `~/.gemini/antigravity-cli/log/` 下最新的 `cli-*.log`（最多 3 份），提取 `Language server listening on random port at <port> for HTTP` 监听端口（可通过环境变量 `AGY_QUOTA_LOG_DIR` 覆盖日志目录）。
 2. 在 Windows 上通过 `Win32_Process` 查询 `language_server` 进程命令行中的 `csrf_token`。
 3. 以 ConnectRPC 协议携带 `X-Codeium-Csrf-Token` 请求本地 `127.0.0.1:<port>` 的 `GetUserStatus` 与 `RetrieveUserQuotaSummary`，格式化打印各模型剩余配额百分比与重置倒计时。
+4. **出口代理**：配额 RPC 要经 HTTPS CONNECT 隧道出网，解析顺序为 `HTTPS_PROXY`／`HTTP_PROXY`／`ALL_PROXY` 环境变量 → Windows WinINET 系统代理（读注册表 `ProxyEnable`／`ProxyServer`，30 秒缓存，`DSH_AGY_SYSTEM_PROXY_DISABLE=1` 可关、`DSH_AGY_SYSTEM_PROXY_RAW` 可注入测试值）。开着系统代理但没导出环境变量的机器（Windows GUI 代理从不写环境变量）以前会直连失败，现在能走系统代理。
+5. **失败分类**：`unauthorized`（凭据失效，重新登录 `agy`）／`forbidden`（账号或区域受限）／`timeout`（网络慢或代理挂起）／`proxy-connect`（代理 CONNECT 被拒，查代理状态）／`dns`（解析不了上游域名）／`server`（上游 5xx），面板按类提示下一步，不再统一显示一句「操作未完成」。
 
 > **验证边界说明**：`src/quota/` 解析层（日志端口提取、token 提取、ConnectRPC 分段响应解析与报表渲染）已由单元测试 fixture 完整覆盖；真实端口连通场景需本机存在活跃的 `agy` / `language_server` 进程，未在无活跃进程的 CI 环境下端到端跑通。若探测报错找不到端口或 `csrf_token`，请先确认本机 `agy` 处于启动并已登录状态。
 
