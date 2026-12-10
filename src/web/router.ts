@@ -14,6 +14,17 @@ import { dshHome } from '../dsh-home.js'
 import { readAgyRuntimeOverrides, saveAgyRuntimeOverrides } from '../agy/overrides.js'
 import { lastKeepaliveOutcome, readKeyringBlob, refreshAgyTokenIfDue } from '../agy/keepalive.js'
 import { resolveAgyExecutable } from '../agy/process.js'
+import { describeQuotaProxy, resolveQuotaProxy, setQuotaProxyWarn, type QuotaProxyResolution } from './quota-proxy.js'
+import {
+  classifyQuotaFailure,
+  combineQuotaFailures,
+  httpStatusOf,
+  QUOTA_FAILURE_LOG_PREFIX,
+  isExpiredQuotaFailure,
+  quotaErrorOf,
+  quotaFailureMessage,
+  type QuotaFailureKind,
+} from './quota-failure.js'
 
 interface QuotaModelEntry {
   remainingFraction?: number
@@ -194,15 +205,10 @@ async function readAccessTokenFromKeyring(options: { force?: boolean | undefined
   return (await readIdentityFromKeyring(options)).accessToken
 }
 
-// Proxy resolution for the quota RPCs. Was: a hardcoded default of
-// `http://127.0.0.1:12450` — the dev machine's tunnel. On any other host (CI,
-// users without that exact proxy) the CONNECT failed silently behind a
-// `.catch(() => null)`, so the quota panel showed nothing and the quota tests
-// only passed where the proxy happened to be listening.
-// Now: use the standard proxy environment (`HTTPS_PROXY`, checked case-first,
-// then lowercase — Node's own env handling accepts both) when it is set, and a
-// plain direct HTTPS request when it is not. Same behavior in production and
-// in tests: no ambient-network dependency left in the fetch path.
+// Proxy resolution for the quota RPCs lives in ./quota-proxy.ts: `HTTPS_PROXY`
+// first, then the per-user WinINET setting on Windows, then a direct connection.
+// It is a module of its own because that tier chain is a policy with its own
+// tests, not part of this file's fetch plumbing.
 // The panel shows which AGY binary it is talking to. `resolveAgyExecutable`
 // walks PATH, so running it on every `/status` poll (the panel polls) would do
 // a filesystem scan per request. The answer is stable for the life of the host
@@ -214,21 +220,6 @@ function reportAgyBin(agyPath: string | undefined): string {
   if (configured) return configured
   if (memoAgyBin === undefined) memoAgyBin = resolveAgyExecutable()
   return memoAgyBin
-}
-
-function resolveQuotaProxyUrl(): string | undefined {
-  const raw = process.env.HTTPS_PROXY ?? process.env.https_proxy
-  const trimmed = raw?.trim()
-  if (!trimmed) return undefined
-  try {
-    const url = new URL(trimmed)
-    // A CONNECT tunnel only makes sense for an http(s) proxy endpoint; socks://
-    // and friends need an agent we deliberately do not depend on.
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-    return url.toString()
-  } catch {
-    return undefined
-  }
 }
 
 function fetchHttpsDirect(targetUrlStr: string, accessToken: string): Promise<any> {
@@ -256,7 +247,10 @@ function fetchHttpsDirect(targetUrlStr: string, accessToken: string): Promise<an
             try {
               resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
             } catch (e) {
-              reject(e)
+              // A non-JSON body is still an HTTP status: 407/502 from the proxy or
+              // the upstream lands here, and the classifier needs that number to
+              // tell "credential" from "transport".
+              reject(Object.assign(e instanceof Error ? e : new Error(String(e)), { httpStatus: httpsRes.statusCode }))
             }
           })
         },
@@ -274,7 +268,7 @@ function fetchHttpsDirect(targetUrlStr: string, accessToken: string): Promise<an
 }
 
 function fetchHttpsThroughHttpProxy(targetUrlStr: string, accessToken: string, proxyUrl?: string): Promise<any> {
-  const effectiveProxy = proxyUrl ?? resolveQuotaProxyUrl()
+  const effectiveProxy = proxyUrl
   if (!effectiveProxy) return fetchHttpsDirect(targetUrlStr, accessToken)
   return new Promise((resolve, reject) => {
     try {
@@ -334,7 +328,7 @@ function fetchHttpsThroughHttpProxy(targetUrlStr: string, accessToken: string, p
                     const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
                     resolve(parsed)
                   } catch (e) {
-                    reject(e)
+                    reject(Object.assign(e instanceof Error ? e : new Error(String(e)), { httpStatus: httpsRes.statusCode }))
                   }
                 })
               },
@@ -363,6 +357,24 @@ function fetchHttpsThroughHttpProxy(targetUrlStr: string, accessToken: string, p
   })
 }
 
+/**
+ * One quota RPC: the body on success, a classified failure otherwise. Both
+ * branches are failures the caller must not lose — the old `.catch(() => null)`
+ * threw away the reason and the panel could only say "操作未完成".
+ */
+async function callQuotaRpc<T>(
+  url: string,
+  accessToken: string,
+  proxyUrl: string | undefined,
+): Promise<{ body: T | null; failure: QuotaFailureKind | undefined }> {
+  try {
+    const body = await fetchHttpsThroughHttpProxy(url, accessToken, proxyUrl) as T
+    return { body, failure: classifyQuotaFailure({ status: (body as { error?: { code?: number } } | null)?.error?.code }) }
+  } catch (err) {
+    return { body: null, failure: classifyQuotaFailure({ error: err, status: httpStatusOf(err) }) }
+  }
+}
+
 let cachedQuotas: Partial<Record<'google' | 'anthropic' | 'openai', FamilyQuotaInfo>> = {}
 let lastQuotaFetchTime = 0
 // The access token the cached snapshot was measured with. Comparing it against
@@ -372,7 +384,43 @@ let lastQuotaToken: string | undefined
 // "no quota data yet". Google answers 401 UNAUTHENTICATED when the OAuth token
 // in the Windows keyring has lapsed (agy.exe refreshes it on its next run).
 // A silent catch used to turn that into an empty quota card with no hint.
-let lastQuotaError: 'unauthorized' | 'network' | 'timeout' | null = null
+let lastQuotaError: 'unauthorized' | 'forbidden' | 'network' | 'timeout' | null = null
+// The specific verdict behind `lastQuotaError`. The coarse field is what the
+// panel's client already knows how to render; this one carries the "timed out"
+// vs "401" vs "proxy refused CONNECT" distinction into the card and the log.
+let lastQuotaErrorDetail: QuotaFailureKind | null = null
+// Where the last fetch got its connection. Reported so a card that fails can say
+// "env proxy" / "Windows system proxy" / "direct" without the user opening a log.
+let lastQuotaProxy: QuotaProxyResolution | undefined
+// Dedupe twin of quota-proxy.ts's `lastProxyLog`: the panel polls, so an
+// unchanged verdict must not write the same failure line on every poll.
+let lastQuotaFailureLog = ''
+// The `ctx.logger('dsh-agy-cli').warn` sink wired in `setupWebRoutes`.
+let quotaWarnSink: ((message: string) => void) | undefined
+
+/** Record one failure verdict; log its `(kind, detail, proxy)` triple once. */
+function recordQuotaFailure(detail: QuotaFailureKind | null): void {
+  lastQuotaErrorDetail = detail
+  lastQuotaError = quotaErrorOf(detail ?? undefined)
+  if (detail === null) return
+  // `proxy=` is the host:port half of `describeQuotaProxy`, credentials already redacted.
+  const endpoint = lastQuotaProxy === undefined
+    ? undefined
+    : / proxy=(\S+)/.exec(describeQuotaProxy(lastQuotaProxy))?.[1]
+  const line = `${QUOTA_FAILURE_LOG_PREFIX} kind=${detail} detail=${detail} proxy=${endpoint ?? 'none'}`
+  if (line === lastQuotaFailureLog) return
+  lastQuotaFailureLog = line
+  const warn = quotaWarnSink
+  if (warn !== undefined) {
+    try {
+      warn(line)
+      return
+    } catch {
+      // A throwing logger must not swallow the verdict it was meant to report.
+    }
+  }
+  console.warn(line)
+}
 
 // Serving deadline for the quota paths.
 //
@@ -535,7 +583,7 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
     // a cached token from before the renewal would be exactly the stale one.
     const liveToken = await readAccessTokenFromKeyring({ force: renewalRan })
     if (!liveToken) {
-      lastQuotaError = 'unauthorized'
+      recordQuotaFailure('unauthorized')
       return cachedQuotas
     }
     lastQuotaToken = liveToken
@@ -551,31 +599,32 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
     // into family totals. Fetching it up front charged every cold panel open a
     // round trip whose answer had already arrived, so ask for it only when the
     // summary came back without groups.
-    const summaryRaw = await fetchHttpsThroughHttpProxy(
+    // One verdict per fetch attempt, reused for both RPCs. The 30 s cache inside
+    // quota-proxy.ts keeps the registry read off the poll path.
+    const proxy = await resolveQuotaProxy()
+    lastQuotaProxy = proxy
+
+    const summary = await callQuotaRpc<QuotaSummaryResponse>(
       `${QUOTA_ENDPOINT_DAILY}/v1internal:retrieveUserQuotaSummary`,
       liveToken,
-    ).catch(() => null) as QuotaSummaryResponse | null
+      proxy.url,
+    )
+    const summaryRaw = summary.body
 
-    const modelsRaw = Array.isArray(summaryRaw?.groups)
-      ? null
-      : await fetchHttpsThroughHttpProxy(
+    const models = Array.isArray(summaryRaw?.groups)
+      ? undefined
+      : await callQuotaRpc<{ models?: Record<string, { displayName?: string; quotaInfo?: QuotaModelEntry }> }>(
         `${QUOTA_ENDPOINT_DAILY}/v1internal:fetchAvailableModels`,
         liveToken,
-      ).catch(() => null) as { models?: Record<string, { displayName?: string; quotaInfo?: QuotaModelEntry }> } | null
+        proxy.url,
+      )
+    const modelsRaw = models?.body ?? null
 
-    // "Unauthenticated" is the only failure worth surfacing in the UI: it means
-    // the OAuth token in the keyring lapsed and a fresh agy.exe run (or a
-    // message through the provider) will refresh it. Network/upstream failures
-    // are transient and self-heal on the next poll.
-    const summaryErr = (summaryRaw as { error?: { code?: number } } | null)?.error?.code
-    const modelsErr = (modelsRaw as { error?: { code?: number } } | null)?.error?.code
-    if (summaryErr === 401 || modelsErr === 401) {
-      lastQuotaError = 'unauthorized'
-    } else if (summaryRaw === null && modelsRaw === null) {
-      lastQuotaError = 'network'
-    } else {
-      lastQuotaError = null
-    }
+    // Which failure to show: a credential verdict outranks a transport one, and
+    // "could not resolve" outranks "timed out" (a broken resolver is what a
+    // timeout looks like). `recordQuotaFailure` folds it into both the coarse
+    // field the panel client renders and the deduped failure log line.
+    recordQuotaFailure(combineQuotaFailures(summary.failure, models?.failure) ?? null)
 
     const familyQuotas: Partial<Record<'google' | 'anthropic' | 'openai', FamilyQuotaInfo>> = {
       google: { updatedAt: now, models: [] },
@@ -695,7 +744,7 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
     // change) must not leave the previous error on display: surface it as a
     // network-class failure so the panel shows a live problem, not a stale
     // snapshot with no explanation.
-    lastQuotaError = 'network'
+    recordQuotaFailure('network')
   }
 
   return cachedQuotas
@@ -717,6 +766,32 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
   quotaConfig = activeConfig
   disposers.push(() => {
     if (quotaConfig === activeConfig) quotaConfig = undefined
+  })
+
+  // The proxy verdict goes to the host log once per distinct combination: a card
+  // can say "系统代理" but not "which tier fell through and why", and that is the
+  // line support needs. Dedupe lives in quota-proxy.ts.
+  const warnLogger = (ctx as unknown as {
+    logger?: (name: string) => { warn?: (message: string) => void } | undefined
+  }).logger?.('dsh-agy-cli')
+  const quotaWarn = (message: string): void => {
+    const warn = warnLogger?.warn
+    if (typeof warn === 'function') {
+      try {
+        warn.call(warnLogger, message)
+        return
+      } catch {
+        // A logger that throws must not break proxy resolution or the fetch.
+      }
+    }
+    console.warn(message)
+  }
+  setQuotaProxyWarn(quotaWarn)
+  quotaWarnSink = quotaWarn
+  disposers.push(() => {
+    setQuotaProxyWarn(undefined)
+    quotaWarnSink = undefined
+    lastQuotaFailureLog = ''
   })
 
   ctx.inject(['webServer'], (innerCtx) => {
@@ -902,7 +977,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
       // Never let the panel wait on the quota chain indefinitely: a timeout
       // answers with the last good snapshot and says so in `quotaError`.
       const quotaAnswer = await withDeadline(refreshQuotas(false), QUOTA_SERVE_DEADLINE_MS)
-      if (quotaAnswer === undefined) lastQuotaError = 'timeout'
+      if (quotaAnswer === undefined) recordQuotaFailure('timeout')
       const quotas = quotaAnswer ?? cachedQuotas
 
       const configured = configuredModels(activeConfig)
@@ -963,7 +1038,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
         defaultModel,
         defaultEffort,
         auth: {
-          phase: lastQuotaError === 'unauthorized' ? 'expired' : 'signed_in',
+          phase: isExpiredQuotaFailure(lastQuotaErrorDetail ?? undefined) ? 'expired' : 'signed_in',
           // The panel needs the real expiry, not just a boolean: with automatic
           // renewal in place the useful question became "how long is left", and
           // a refresh that silently fails must still be visible.
@@ -976,11 +1051,13 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           // panel instead of masquerading as "still renewing".
           keepaliveLastReason: lastKeepaliveOutcome()?.reason ?? null,
           keepaliveLastDetail: lastKeepaliveOutcome()?.detail ?? null,
-          message: lastQuotaError === 'unauthorized'
-            ? '登录已过期：发一条 AGY 消息即可自动刷新凭据'
-            : 'Windows Credential Manager (gemini:antigravity) 就绪',
+          message: quotaFailureMessage(lastQuotaErrorDetail ?? undefined),
         },
         quotaError: lastQuotaError,
+        quotaErrorDetail: lastQuotaErrorDetail,
+        proxySource: lastQuotaProxy?.source ?? 'direct',
+        proxyReason: lastQuotaProxy?.reason ?? 'no-proxy',
+        proxyDetail: lastQuotaProxy === undefined ? '' : describeQuotaProxy(lastQuotaProxy),
         pool: {
           version: 1,
           mode: 'sequential',
@@ -1053,7 +1130,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
       // number, but not forever: past the deadline it reports the cached
       // snapshot plus `quotaError: 'timeout'` instead of hanging the panel.
       const quotaAnswer = await withDeadline(refreshQuotas(true), QUOTA_SERVE_DEADLINE_MS)
-      if (quotaAnswer === undefined) lastQuotaError = 'timeout'
+      if (quotaAnswer === undefined) recordQuotaFailure('timeout')
       const quotas = quotaAnswer ?? cachedQuotas
       const configured = configuredModels(activeConfig)
       let discoveredModels: ReturnType<typeof configuredModels> = []

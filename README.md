@@ -211,7 +211,7 @@ npm run quota
 
 - **机制说明**：插件已删除旧版 4 秒硬截断，`/status` 接口改为 `peekCatalog()` 优先读取内存缓存（0 等待），并在插件启动时后台异步预热；若冷启动时 `agy models` 拉起较慢，唯一等待上限取决于 `modelDiscoveryTimeoutMs`（默认 10,000 ms，上限 30,000 ms）。
 - **排查做法**：
-  1. 在终端手动执行 `agy models` 确认官方向导是否能正常秒回，若报错请先检查本机代理或登录状态；
+  1. 在终端手动执行 `agy models` 确认官方向导是否能正常秒回，若报错请先检查本机代理或登录状态；Windows 下插件会自动读取系统代理；若设置了 `HTTPS_PROXY` 则以它为准。
   2. 若本机磁盘/进程冷启动固定偏慢，在配置中将 `modelDiscoveryTimeoutMs` 调大（如 `20000` 或 `30000`）；
   3. 在设置面板点击「刷新 / 同步」，该操作会传 `force: true` 跳过 5 分钟缓存和失败冷却重新发现；
   4. 若长期无需动态列表，可将 `modelDiscovery` 设为 `'off'` 并通过 `model` / `models` 固定目录。

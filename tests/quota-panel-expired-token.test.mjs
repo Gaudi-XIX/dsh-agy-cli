@@ -25,6 +25,13 @@ for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'AL
   delete process.env[key]
 }
 
+// The system tier is pinned off too. Without this line the suite would read the
+// runner's own WinINET setting, so on a machine with a system proxy the stubbed
+// request would take the CONNECT branch (a different socket than
+// `interceptHttps()` replaces) and this file would fail for a reason that has
+// nothing to do with what it asserts.
+process.env.DSH_AGY_SYSTEM_PROXY_DISABLE = '1'
+
 function interceptUnauthorized() {
   const originalRequest = https.request
   const originalConnect = tls.connect
