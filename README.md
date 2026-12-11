@@ -78,7 +78,7 @@
 10. **`dsh-owned` 默认 Agent + hook 门禁沙箱**：`dsh-owned` 会话不再传 `--agent dsh-agy-mcp-executor`（AGY 自 1.5.17 起对 `--agent` 会话按 4x 配额计费），改跑默认 Agent（1x 配额），工具边界改由 fail-closed 的 PreToolUse hook 门禁收紧——每个 adapter 把 `cwd` 钉到 `<DSH_HOME>/agy-cli/sandbox-v1/`，只放行白名单工具调用，hook 自身错误与资产篡改一律拒绝而非放宽（`src/agy/hook-gate.ts`，新增 `AGY_HOOK_GATE_FAILED` 错误码）。带图轮同样跑默认 Agent：模型用内置 `view_file` 打开本轮暂存的图片目录（目录名带 `dsh-agy-image-` 标记），门禁只放行这类暂存路径，因此看图不再触发 4x 配额，也不再需要 `image-view` 模板。
 11. **正文流 harness 标签与取消噪声清洗**（`src/provider/transform/sanitizer.ts`）：one-shot 与 persistent 两条流式路径的 text-delta 在输出前过增量清洗器，剥掉模型正文里漏出的 14 种 harness 内部标签与 `context canceled` / `The request was cancelled by the client.` 取消噪声，跨 delta 切分的标签与短语会跨片恢复，合法文本逐字保留。
 12. **本轮用量只认分次用量，会话累计不再冒充**（`src/provider/agy.ts`、`src/agy/log.ts`）：此前只有 `result` 事件带 usage 的流会把整段会话累计当本轮用量上报，宿主按轮累加后用量随轮次线性放大。现在两条取值链（打印路径与常驻路径）只认 `step_update.usage`，没有分次用量就不发 usage 事件（缺失＝未知，不发 0）；`result.usage` 改名 `cumulativeUsageRaw`，只进 `cumulativeUsage` 遥测，不再影响本轮计费口径。
-13. **额度面板走 Windows 系统代理并按原因报错**（`src/web/quota-proxy.ts`、`src/web/quota-failure.ts`）：解析顺序为 `HTTPS_PROXY`／`HTTP_PROXY`／`ALL_PROXY` 环境变量 → WinINET 系统代理（`ProxyEnable`／`ProxyServer`，支持 `host:port` 与 `http=host:port;https=…`，`ProxyOverride` 放行直连）；失败拆成 `unauthorized`／`forbidden`／`timeout`／`proxy-connect`／`dns`／`server` 六类，面板按类给下一步而不是一句笼统错误。
+13. **额度面板走 Windows 系统代理并按原因报错**（`src/web/quota-proxy.ts`、`src/web/quota-failure.ts`）：解析顺序为 `HTTPS_PROXY`／`https_proxy` 环境变量 → WinINET 系统代理（`ProxyEnable`／`ProxyServer`，支持 `host:port` 与 `http=host:port;https=…` 两种写法）；失败拆成 `unauthorized`／`forbidden`／`timeout`／`proxy-connect`／`dns`／`proxy-unreachable`／`upstream`／`network` 八类，状态接口按类返回原因，不再只报一句笼统错误。
 14. **MCP 注册根改为 AGY 真实读取的共享配置目录**（`src/mcp/agy-registration.ts`）：`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`、`agy agents` 只扫 `~/.gemini/config/agents`，注册根默认改为该真实路径，agent 模板目录由 `agyConfigRoot()` 派生；`settings.json` 回落到 `agySettingsRoot()`（`~/.gemini/antigravity-cli/settings.json`），不再写进 MCP 配置目录旁边，换机器不再依赖符号链接。
 
 ---
@@ -177,8 +177,8 @@ npm run quota
 1. 扫描 `~/.gemini/antigravity-cli/log/` 下最新的 `cli-*.log`（最多 3 份），提取 `Language server listening on random port at <port> for HTTP` 监听端口（可通过环境变量 `AGY_QUOTA_LOG_DIR` 覆盖日志目录）。
 2. 在 Windows 上通过 `Win32_Process` 查询 `language_server` 进程命令行中的 `csrf_token`。
 3. 以 ConnectRPC 协议携带 `X-Codeium-Csrf-Token` 请求本地 `127.0.0.1:<port>` 的 `GetUserStatus` 与 `RetrieveUserQuotaSummary`，格式化打印各模型剩余配额百分比与重置倒计时。
-4. **出口代理**：配额 RPC 要经 HTTPS CONNECT 隧道出网，解析顺序为 `HTTPS_PROXY`／`HTTP_PROXY`／`ALL_PROXY` 环境变量 → Windows WinINET 系统代理（读注册表 `ProxyEnable`／`ProxyServer`，30 秒缓存，`DSH_AGY_SYSTEM_PROXY_DISABLE=1` 可关、`DSH_AGY_SYSTEM_PROXY_RAW` 可注入测试值）。开着系统代理但没导出环境变量的机器（Windows GUI 代理从不写环境变量）以前会直连失败，现在能走系统代理。
-5. **失败分类**：`unauthorized`（凭据失效，重新登录 `agy`）／`forbidden`（账号或区域受限）／`timeout`（网络慢或代理挂起）／`proxy-connect`（代理 CONNECT 被拒，查代理状态）／`dns`（解析不了上游域名）／`server`（上游 5xx），面板按类提示下一步，不再统一显示一句「操作未完成」。
+4. **出口代理**：配额 RPC 要经 HTTPS CONNECT 隧道出网，解析顺序为 `HTTPS_PROXY`／`https_proxy` 环境变量 → Windows WinINET 系统代理（读注册表 `ProxyEnable`／`ProxyServer`，30 秒缓存，`DSH_AGY_SYSTEM_PROXY_DISABLE=1` 可关、`DSH_AGY_SYSTEM_PROXY_RAW` 可注入测试值）。开着系统代理但没导出环境变量的机器（Windows GUI 代理从不写环境变量）以前会直连失败，现在能走系统代理。
+5. **失败分类**：`unauthorized`（凭据失效，重新登录 `agy`）／`forbidden`（账号或区域受限）／`timeout`（网络慢或代理挂起）／`proxy-connect`（代理 CONNECT 被拒，查代理状态）／`dns`（解析不了上游域名）／`proxy-unreachable`（代理端口不可达）／`upstream`（上游 5xx）／`network`（一般网络异常），状态接口按类返回原因，不再统一只有一句「操作未完成」。
 
 > **验证边界说明**：`src/quota/` 解析层（日志端口提取、token 提取、ConnectRPC 分段响应解析与报表渲染）已由单元测试 fixture 完整覆盖；真实端口连通场景需本机存在活跃的 `agy` / `language_server` 进程，未在无活跃进程的 CI 环境下端到端跑通。若探测报错找不到端口或 `csrf_token`，请先确认本机 `agy` 处于启动并已登录状态。
 
