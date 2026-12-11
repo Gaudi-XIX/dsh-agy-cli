@@ -35,6 +35,14 @@ type ReactLike = {
 const React = require('react') as ReactLike;
 const h = React.createElement;
 
+// Host controls: their colours come from the host's own theme tokens, so dark and
+// light both stay readable without this file carrying a second copy of the palette.
+// CommonJS on purpose — scripts/build-client.mjs keeps `@deepseek-ai/*` external and
+// resolves it through the host `require` at runtime.
+type PrimitiveComponent = (props: Record<string, unknown> | null, ...children: unknown[]) => unknown;
+type UiPrimitives = { Button: PrimitiveComponent; Input: PrimitiveComponent; SegmentedControl: PrimitiveComponent };
+const { Button, Input, SegmentedControl } = require('@deepseek-ai/dsh-client-ui-primitives') as UiPrimitives;
+
 const win = globalThis as unknown as {
 	location?: { origin?: string };
 	fetch?: (url: string, init?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
@@ -152,17 +160,6 @@ const S = {
 	toggleLabel: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 1.5 },
 	hint: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' },
 	overridden: { fontSize: 11, lineHeight: 1.4, padding: '1px 6px', borderRadius: 4, color: 'var(--dsw-alias-label-secondary)', border: '0.5px solid var(--dsw-alias-border-l2)' },
-	input: {
-		width: '100%',
-		boxSizing: 'border-box',
-		fontSize: 13,
-		lineHeight: 1.4,
-		padding: '6px 8px',
-		borderRadius: 6,
-		color: 'var(--dsw-alias-label-primary)',
-		background: 'var(--dsw-alias-bg-l1)',
-		border: '0.5px solid var(--dsw-alias-border-l2)',
-	},
 	checkbox: { width: 16, height: 16, margin: 0, cursor: 'pointer', accentColor: 'var(--dsw-alias-brand-primary, #2563eb)' },
 	reset: {
 		fontSize: 11,
@@ -176,20 +173,8 @@ const S = {
 	},
 	resetDisabled: { opacity: 0.5, cursor: 'default' },
 	footer: { display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', padding: '12px 0', borderTop: '0.5px solid var(--dsw-alias-border-l2)' },
-	failed: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-error, #b91c1c)', whiteSpace: 'pre-wrap' },
+	failed: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary)', whiteSpace: 'pre-wrap' },
 	saved: { margin: 0, fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-secondary)' },
-	save: {
-		fontSize: 12,
-		fontWeight: 600,
-		lineHeight: 1.4,
-		padding: '6px 14px',
-		borderRadius: 6,
-		cursor: 'pointer',
-		color: 'var(--dsw-alias-label-on-brand, #fff)',
-		background: 'var(--dsw-alias-brand-primary, #2563eb)',
-		border: 'none',
-	},
-	saveDisabled: { opacity: 0.45, cursor: 'default' },
 	quota: { display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 0', borderTop: '0.5px solid var(--dsw-alias-border-l2)' },
 	quotaHead: { display: 'flex', alignItems: 'center', gap: 8 },
 	quotaTitle: { flex: 1, margin: 0, fontSize: 13, fontWeight: 600, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary)' },
@@ -206,7 +191,7 @@ const S = {
 	quotaAccount: { fontSize: 12.5, fontWeight: 600, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary)' },
 	quotaLine: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, lineHeight: 1.5 },
 	quotaLabel: { minWidth: 72, fontSize: 11.5, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'nowrap' },
-	barBg: { flex: 1, height: 6, borderRadius: 3, background: 'var(--dsw-alias-bg-l1)', border: '0.5px solid var(--dsw-alias-border-l2)', overflow: 'hidden' },
+	barBg: { flex: 1, height: 6, borderRadius: 3, background: 'var(--dsw-alias-bg-layer-1)', border: '0.5px solid var(--dsw-alias-border-l2)', overflow: 'hidden' },
 	barFill: { height: '100%', borderRadius: 3 },
 	pct: { minWidth: 42, textAlign: 'right', fontSize: 12, fontWeight: 700, color: 'var(--dsw-alias-label-primary)' },
 	resetText: { minWidth: 92, textAlign: 'right', fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' },
@@ -541,33 +526,41 @@ function BundleConfigSection(props: { form: BundleForm; t: Translate }): unknown
 		if (def.kind === 'select') {
 			const options = def.options ?? [];
 			const selected = typeof value === 'string' && options.indexOf(value) !== -1 ? value : '';
-			const optionNodes: unknown[] = [];
-			if (selected === '') optionNodes.push(h('option', { key: '__unset', value: '' }, '—'));
-			for (const option of options) {
-				optionNodes.push(h('option', { key: option, value: option }, t('bundle.opt.' + option)));
-			}
-			control = h('select', {
+			const segments: Array<{ value: string; label: string }> = options.map((option) => ({
+				value: option,
+				label: t('bundle.opt.' + option),
+			}));
+			// The old <select> only offered an empty option when the current value was
+			// not a candidate. Keep it: SegmentedControl derives the selection
+			// indicator from options.findIndex, so -1 sends the indicator off-screen
+			// and makes the whole tablist unreachable by keyboard.
+			if (selected === '') segments.unshift({ value: '', label: '—' });
+			control = h(SegmentedControl, {
 				id,
 				value: selected,
+				options: segments,
+				label,
 				disabled,
-				style: S.input,
-				onChange: (event: any) => stage(def.field, event?.target?.value ?? ''),
-			}, optionNodes);
+				onChange: (next: string) => stage(def.field, next),
+			});
 		} else {
-			control = h('input', {
+			control = h(Input, {
 				id,
 				type: def.kind === 'number' ? 'number' : 'text',
 				value: typeof value === 'number' ? String(value) : (typeof value === 'string' ? value : ''),
 				disabled,
 				spellCheck: false,
-				style: S.input,
 				onChange: (event: any) => stage(def.field, event?.target?.value ?? ''),
 			});
 		}
 
 		return h('div', { key: def.field, style: S.field },
 			h('div', { style: S.head },
-				h('label', { style: S.label, htmlFor: id }, label),
+				// A tablist has no single control for htmlFor to point at, so the select
+			// fields carry their title as aria-label inside SegmentedControl.
+			def.kind === 'select'
+				? h('span', { style: S.label }, label)
+				: h('label', { style: S.label, htmlFor: id }, label),
 				isOverridden ? h('span', { style: S.overridden }, t('bundle.overridden')) : null,
 				resetButton,
 			),
@@ -594,9 +587,9 @@ function BundleConfigSection(props: { form: BundleForm; t: Translate }): unknown
 	const footer = h('div', { style: S.footer },
 		failed === '' ? null : h('p', { style: S.failed, role: 'alert' }, failed),
 		saved ? h('p', { style: S.saved, role: 'status' }, t('bundle.saved')) : null,
-		h('button', {
-			type: 'button',
-			style: dirty && !saving ? S.save : { ...S.save, ...S.saveDisabled },
+		h(Button, {
+			variant: 'primary',
+			size: 'sm',
 			disabled: !dirty || saving,
 			onClick: () => { void save(); },
 		}, saving ? t('bundle.saving') : t('bundle.save')),
