@@ -87,8 +87,8 @@ interface StagedImage {
   mediaType: AgyImageMediaType
   width: number
   height: number
-  /** Earlier-turn images are cached, not staged, and their placeholder says so. */
-  history: boolean
+  /** 'current' staged this turn, 'history' cached from an earlier turn, 'overflow' this message but past the staging cap. */
+  kind: 'current' | 'history' | 'overflow'
 }
 
 export interface ImageBridgeOptions {
@@ -127,12 +127,14 @@ function mediaTypeOf(value: string): value is AgyImageMediaType {
 
 function placeholderFor(image: StagedImage): string {
   const meta = `media_type=${image.mediaType} width=${image.width} height=${image.height}`
-  if (image.path === undefined) {
-    return `[IMAGE_ATTACHMENT ${meta} earlier_turn=unavailable]`
+  const marker = image.kind === 'overflow' ? 'current_turn_overflow' : 'earlier_turn'
+  if (image.kind === 'current' && image.path !== undefined) {
+    return `[IMAGE_ATTACHMENT file=${image.path} ${meta}]`
   }
-  return image.history
-    ? `[IMAGE_ATTACHMENT file=${image.path} ${meta} earlier_turn=cached]`
-    : `[IMAGE_ATTACHMENT file=${image.path} ${meta}]`
+  if (image.path === undefined) {
+    return `[IMAGE_ATTACHMENT ${meta} ${marker}=unavailable]`
+  }
+  return `[IMAGE_ATTACHMENT file=${image.path} ${meta} ${marker}=cached]`
 }
 
 function replaceImageBlocks(content: readonly ContentBlock[], images: ReadonlyMap<string, StagedImage>): ContentBlock[] {
@@ -158,9 +160,7 @@ function replaceMessageImages(messages: readonly RequestMessage[], images: Reado
 function validateStoredImage(
   requested: ImageAttachmentRef,
   stored: StoredImageAttachment,
-  totalBytes: number,
-  maxBytes: number,
-): { mediaType: AgyImageMediaType; nextTotalBytes: number } {
+): { mediaType: AgyImageMediaType } {
   const ref = stored.ref
   if (String(ref.attachmentId) !== String(requested.attachmentId)) {
     throw new AgyImageBridgeError('Attachment store returned a different image reference', 'IMAGE_READ_FAILED')
@@ -174,20 +174,18 @@ function validateStoredImage(
   if (stored.data.byteLength !== ref.bytes || ref.bytes !== requested.bytes) {
     throw new AgyImageBridgeError('Image attachment byte length failed verification', 'IMAGE_READ_FAILED')
   }
-  const nextTotalBytes = totalBytes + stored.data.byteLength
-  if (nextTotalBytes > maxBytes) {
-    throw new AgyImageBridgeError(
-      `Image attachments exceed the ${maxBytes}-byte staging limit`,
-      'IMAGE_SIZE_LIMIT',
-    )
-  }
-  return { mediaType: ref.mediaType, nextTotalBytes }
+  return { mediaType: ref.mediaType }
 }
 
 async function stageImages(
   refs: readonly ImageAttachmentRef[],
   options: ImageBridgeOptions,
-): Promise<{ directory: string; images: ReadonlyMap<string, StagedImage>; cleanup: () => Promise<void> }> {
+): Promise<{
+  directory: string | undefined
+  images: ReadonlyMap<string, StagedImage>
+  overflow: readonly ImageAttachmentRef[]
+  cleanup: () => Promise<void>
+}> {
   const store = options.attachmentStore
   if (store === undefined) {
     throw new AgyImageBridgeError(
@@ -198,21 +196,26 @@ async function stageImages(
   const maxBytes = options.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES
   const maxCount = options.maxCount ?? DEFAULT_IMAGE_MAX_COUNT
   const uniqueRefs = [...new Map(refs.map(ref => [imageKey(ref), ref])).values()]
-  // Only the turn being answered is staged, so this budget is per message, not
-  // per conversation: earlier images are reference-only placeholders.
-  if (uniqueRefs.length > maxCount) {
+  // The byte budget covers every image of the turn being answered, including the
+  // ones that will overflow to the stable cache, so slicing cannot dilute it.
+  const totalBytes = uniqueRefs.reduce((sum, ref) => sum + ref.bytes, 0)
+  if (totalBytes > maxBytes) {
     throw new AgyImageBridgeError(
-      `Agy image bridge accepts at most ${maxCount} images per request`,
+      `Image attachments exceed the ${maxBytes}-byte staging limit`,
       'IMAGE_SIZE_LIMIT',
     )
+  }
+  const stagedRefs = uniqueRefs.slice(0, maxCount)
+  const overflowRefs = uniqueRefs.slice(maxCount)
+  if (stagedRefs.length === 0) {
+    return { directory: undefined, images: new Map(), overflow: overflowRefs, cleanup: async () => undefined }
   }
 
   let directory: string | undefined
   try {
     directory = await mkdtemp(join(tmpdir(), 'dsh-agy-image-'))
     const images = new Map<string, StagedImage>()
-    let totalBytes = 0
-    for (const [index, ref] of uniqueRefs.entries()) {
+    for (const [index, ref] of stagedRefs.entries()) {
       let stored: StoredImageAttachment
       try {
         stored = await store.readImage(ref, options.signal)
@@ -220,8 +223,7 @@ async function stageImages(
         if (error instanceof AgyImageBridgeError) throw error
         throw new AgyImageBridgeError('AttachmentStore could not read the image', 'IMAGE_READ_FAILED', { cause: error })
       }
-      const validation = validateStoredImage(ref, stored, totalBytes, maxBytes)
-      totalBytes = validation.nextTotalBytes
+      const validation = validateStoredImage(ref, stored)
       const path = join(directory, `image-${index}-${randomUUID()}${EXTENSIONS[validation.mediaType]}`)
       await writeFile(path, stored.data, { flag: 'wx', mode: 0o600 })
       images.set(imageKey(ref), {
@@ -229,7 +231,7 @@ async function stageImages(
         mediaType: validation.mediaType,
         width: stored.ref.width,
         height: stored.ref.height,
-        history: false,
+        kind: 'current',
       })
     }
 
@@ -239,7 +241,7 @@ async function stageImages(
       cleaned = true
       await rm(directory, { recursive: true, force: true })
     }
-    return { directory, images, cleanup }
+    return { directory, images, overflow: overflowRefs, cleanup }
   } catch (error) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
     if (error instanceof AgyImageBridgeError) throw error
@@ -281,12 +283,14 @@ async function pruneImageHistoryCache(cacheDir: string): Promise<void> {
  * Materialize earlier turns' images into the stable cache. A failure here is not
  * fatal on purpose: one unreadable attachment must not resurrect the very
  * problem this path exists to fix, so it degrades to a placeholder that says
- * `earlier_turn=unavailable` instead of failing the whole request.
+ * `earlier_turn=unavailable` instead of failing the whole request. Current-turn
+ * overflow images share this stable cache; only their placeholder marker differs.
  */
-async function cacheHistoryImages(
+async function cacheImages(
   refs: readonly ImageAttachmentRef[],
   options: ImageBridgeOptions,
   cacheDir: string,
+  kind: 'history' | 'overflow',
 ): Promise<Map<string, StagedImage>> {
   const images = new Map<string, StagedImage>()
   const store = options.attachmentStore
@@ -298,14 +302,14 @@ async function cacheHistoryImages(
       // as an unreadable attachment: omitting the entry would make
       // replaceImageBlocks throw IMAGE_STAGING_FAILED for every later turn of
       // this conversation ("one unreadable attachment must not be fatal").
-      images.set(key, { path: undefined, mediaType: FALLBACK_IMAGE_MEDIA_TYPE, width: ref.width ?? 0, height: ref.height ?? 0, history: true })
+      images.set(key, { path: undefined, mediaType: FALLBACK_IMAGE_MEDIA_TYPE, width: ref.width ?? 0, height: ref.height ?? 0, kind })
       continue
     }
     const mediaType = ref.mediaType
     const width = ref.width ?? 0
     const height = ref.height ?? 0
     if (store === undefined) {
-      images.set(key, { path: undefined, mediaType, width, height, history: true })
+      images.set(key, { path: undefined, mediaType, width, height, kind })
       continue
     }
     const path = join(cacheDir, cacheFileName(ref, mediaType))
@@ -315,9 +319,9 @@ async function cacheHistoryImages(
         const stored = await store.readImage(ref, options.signal)
         await writeFile(path, stored.data, { flag: 'w', mode: 0o600 })
       }
-      images.set(key, { path, mediaType, width, height, history: true })
+      images.set(key, { path, mediaType, width, height, kind })
     } catch {
-      images.set(key, { path: undefined, mediaType, width, height, history: true })
+      images.set(key, { path: undefined, mediaType, width, height, kind })
     }
   }
   return images
@@ -327,6 +331,14 @@ function lastAssistantIndex(messages: readonly RequestMessage[]): number {
   let index = -1
   messages.forEach((message, at) => {
     if (message.role === 'assistant') index = at
+  })
+  return index
+}
+
+function lastUserIndex(messages: readonly RequestMessage[]): number {
+  let index = -1
+  messages.forEach((message, at) => {
+    if (message.role === 'user') index = at
   })
   return index
 }
@@ -359,13 +371,16 @@ export async function prepareAgyPrompts(
       cleanup: async () => undefined,
     }
   }
-  // Everything after the last assistant message is the turn being answered;
-  // `serializeAgyTurnPrompt` slices at exactly the same boundary.
+  // The turn being answered is what follows the last assistant message, bounded
+  // by the last user message: a user message that never got a reply must not keep
+  // occupying this turn's staging budget. `serializeAgyTurnPrompt` slices at the
+  // same assistant boundary.
   const turnStart = lastAssistantIndex(options.messages) + 1
+  const currentStart = Math.max(turnStart, lastUserIndex(options.messages))
   const currentRefs: ImageAttachmentRef[] = []
   const historyRefs: ImageAttachmentRef[] = []
   options.messages.forEach((message, index) => {
-    const bucket = index >= turnStart ? currentRefs : historyRefs
+    const bucket = index >= currentStart ? currentRefs : historyRefs
     for (const ref of imageRefsOf(message.content)) bucket.push(ref)
   })
 
@@ -379,7 +394,12 @@ export async function prepareAgyPrompts(
   }
 
   const staged = currentRefs.length === 0
-    ? { directory: undefined as string | undefined, images: new Map<string, StagedImage>(), cleanup: async (): Promise<void> => undefined }
+    ? {
+        directory: undefined as string | undefined,
+        images: new Map<string, StagedImage>(),
+        overflow: [] as readonly ImageAttachmentRef[],
+        cleanup: async (): Promise<void> => undefined,
+      }
     : await stageImages(currentRefs, bridgeOptions)
   let historyCacheDir: string | undefined
   let history: Map<string, StagedImage>
@@ -387,9 +407,33 @@ export async function prepareAgyPrompts(
     history = new Map()
   } else {
     historyCacheDir = historyCacheDirOrThrow()
-    history = await cacheHistoryImages(historyRefs, bridgeOptions, historyCacheDir)
+    history = await cacheImages(historyRefs, bridgeOptions, historyCacheDir, 'history')
   }
-  const images = new Map<string, StagedImage>([...history, ...staged.images])
+  let overflowCacheDir: string | undefined
+  let overflowImages = new Map<string, StagedImage>()
+  if (staged.overflow.length > 0) {
+    // Best effort, unlike the earlier-turn cache: the images that did not fit the
+    // turn's place budget must never turn a working turn into a hard failure, so a
+    // missing cache root degrades them to an unavailable placeholder instead.
+    try {
+      overflowCacheDir = imageHistoryCacheDir()
+    } catch {
+      overflowCacheDir = undefined
+    }
+    overflowImages = overflowCacheDir === undefined
+      ? new Map(staged.overflow.map(ref => [
+          imageKey(ref),
+          {
+            path: undefined,
+            mediaType: mediaTypeOf(ref.mediaType) ? ref.mediaType : FALLBACK_IMAGE_MEDIA_TYPE,
+            width: ref.width ?? 0,
+            height: ref.height ?? 0,
+            kind: 'overflow' as const,
+          },
+        ]))
+      : await cacheImages(staged.overflow, bridgeOptions, overflowCacheDir, 'overflow')
+  }
+  const images = new Map<string, StagedImage>([...history, ...overflowImages, ...staged.images])
   try {
     const messages = replaceMessageImages(options.messages, images)
     return {
@@ -399,7 +443,7 @@ export async function prepareAgyPrompts(
       }),
       turnPrompt: serializeAgyTurnPrompt({ messages }, { skipToolResults: bridgeOptions.skipToolResults === true }),
       imageDirectory: staged.directory,
-      imageCacheDirectory: historyCacheDir,
+      imageCacheDirectory: historyCacheDir ?? overflowCacheDir,
       imagePaths: [...images.values()].flatMap(image => (image.path === undefined ? [] : [image.path])),
       bridgeActive: true,
       turnHasImages: currentRefs.length > 0,

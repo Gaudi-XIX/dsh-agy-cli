@@ -5,6 +5,7 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import {
+  DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_COUNT,
   imageHistoryCacheDir,
   prepareAgyPrompts,
@@ -159,18 +160,57 @@ test('a turn with only earlier images still activates the bridge', async () => {
   assert.equal(prepared.imagePaths.length, 1)
 })
 
-test('the per-request budget still applies to the turn being answered', async () => {
-  const tooMany = Array.from({ length: DEFAULT_IMAGE_MAX_COUNT + 1 }, (_, index) => imageRef(40 + index))
+test('a turn past the place budget caches the overflow instead of failing', async () => {
+  const overflowCount = 2
+  const tooMany = Array.from(
+    { length: DEFAULT_IMAGE_MAX_COUNT + overflowCount },
+    (_, index) => imageRef(40 + index),
+  )
+  const store = countingStore()
+
+  const prepared = await prepareAgyPrompts(
+    { messages: messagesWith([], tooMany), system: 'overflow' },
+    bridgeOptions(store),
+  )
+  touched.push(...prepared.imagePaths)
+  await prepared.cleanup()
+
+  assert.equal(prepared.bridgeActive, true)
+  assert.equal(prepared.turnHasImages, true)
+  assert.ok(prepared.imageDirectory !== undefined)
+  assert.equal(
+    prepared.fullPrompt.match(/current_turn_overflow=cached/g)?.length,
+    overflowCount,
+    'the images past the place budget keep a resolvable placeholder',
+  )
+  assert.equal(prepared.fullPrompt.includes('current_turn_overflow=unavailable'), false)
+  assert.equal(
+    prepared.fullPrompt.match(/\[IMAGE_ATTACHMENT file=\S+ media_type=image\/png width=2 height=3\]/g)?.length,
+    DEFAULT_IMAGE_MAX_COUNT,
+    'only the first images stay staged as plain placeholders',
+  )
+  assert.equal(prepared.imagePaths.length, DEFAULT_IMAGE_MAX_COUNT + overflowCount)
+})
+
+test('the byte budget covers every image of the turn, including the overflow', async () => {
+  const refs = Array.from(
+    { length: DEFAULT_IMAGE_MAX_COUNT },
+    (_, index) => ({ ...imageRef(80 + index), bytes: 3 * 1024 * 1024 }),
+  )
   const store = countingStore()
 
   await assert.rejects(
-    prepareAgyPrompts(
-      { messages: messagesWith([], tooMany), system: 'too many' },
-      bridgeOptions(store),
-    ),
-    error => error.code === 'IMAGE_SIZE_LIMIT',
+    prepareAgyPrompts({ messages: messagesWith([], refs), system: 'too large' }, bridgeOptions(store)),
+    error => {
+      assert.equal(error.code, 'IMAGE_SIZE_LIMIT')
+      assert.equal(
+        error.message,
+        'Image attachments exceed the ' + DEFAULT_IMAGE_MAX_BYTES + '-byte staging limit',
+      )
+      return true
+    },
   )
-  assert.equal(store.calls.length, 0, 'the budget is enforced before anything is staged')
+  assert.equal(store.calls.length, 0, 'the byte budget is enforced before anything is read')
 })
 
 test('the cache lives outside the per-turn temp directory', () => {
