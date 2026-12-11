@@ -121,6 +121,14 @@ function parseQuotaResetMs(detail: string): number | null {
 // itself says to try again in a minute.
 const MODEL_CAPACITY_WORDS = /servers\s+are\s+experiencing\s+high\s+traffic|\bUNAVAILABLE\s+\(code\s+503\):\s*No\s+capacity\s+available\s+for\s+model|\bMODEL_CAPACITY_EXHAUSTED\b/i
 
+// A Google-side account ineligibility: agy prints `Account ineligible: Your current
+// account is not eligible for Antigravity. Verify your account to continue.`
+// (server_oauth.go:187) or the 403 body's VALIDATION_REQUIRED, then shuts its language
+// server down within milliseconds. The words are deliberately narrow: a bare
+// `eligibility` or `EOF` also appears in the transient "Print mode: eligibility check
+// failed: … loadCodeAssist: EOF" flake, which must stay retryable.
+const ACCOUNT_INELIGIBILITY_WORDS = /account\s+ineligible|account\s+is\s+not\s+eligible|not\s+eligible\s+for\s+this\s+service|verify\s+your\s+account\s+to\s+continue|validation_required/i
+
 /**
  * Classify observed AGY status/stderr/error-event detail. This is deliberately
  * conservative: unknown text keeps the caller-supplied fallback code.
@@ -157,6 +165,10 @@ export function classifyAgyFailure(detail: string, fallback: string): string {
   // Server-busy / no-capacity 503: transient by nature, so it rides the same
   // bounded retry as a burst rate limit.
   if (MODEL_CAPACITY_WORDS.test(value)) return 'RATE_LIMIT'
+  // Terminal by nature: the account itself is ineligible, so retrying cannot fix it.
+  // Checked before the transport words below because the 403 body also carries
+  // `retryability`/EOF-shaped trailers that would otherwise swallow it.
+  if (ACCOUNT_INELIGIBILITY_WORDS.test(value)) return 'AUTH'
   if (/(?:rate\s*limit|too\s+many\s+requests|throttl|\b429\b)/i.test(value)) return 'RATE_LIMIT'
   // Transport-layer flakes: the local proxy or the upstream edge cuts the
   // connection mid-request. AGY itself labels these `"retryable": true` in its
@@ -197,4 +209,18 @@ export function spawnStderrDetail(stderr: string, max = SPAWN_STDERR_DETAIL_MAX_
   const chosen = lines.at(-1)
   if (chosen === undefined) return undefined
   return redactText(chosen, max)
+}
+
+/**
+ * First line of `detail` naming a permanent account ineligibility, redacted and bounded
+ * to the same 200-character excerpt spawnStderrDetail keeps. The first hit wins because
+ * agy prints the reason once, immediately before it shuts the language server down.
+ */
+export function accountIneligibilityLine(detail: string): string | undefined {
+  for (const line of detail.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0 || !ACCOUNT_INELIGIBILITY_WORDS.test(trimmed)) continue
+    return redactText(trimmed, 200)
+  }
+  return undefined
 }

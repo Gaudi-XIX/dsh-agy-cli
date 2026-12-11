@@ -647,3 +647,48 @@ test('runProcess captures the stderr cause when the child dies before accepting 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('runProcess reports a permanent account ineligibility as AUTH_FAILED', async () => {
+  // Same dying-child shape as the flake above, but the stderr proves the account is
+  // ineligible (cli-20261211_104429.log:124 then :127 shuts the language server down).
+  // Retrying this burns five attempts and still ends in the same error, so the code
+  // has to say auth rather than stdin.
+  const dir = mkdtempSync(join(tmpdir(), 'agy-auth-ineligible-'))
+  try {
+    const script = join(dir, 'die-ineligible.mjs')
+    const stderr = [
+      'W1211 10:44:34.766904     452 server_oauth.go:187] Account ineligible: Your current account is not eligible for Antigravity. Verify your account to continue.',
+      'I1211 10:44:34.768088     472 server.go:5686] Language server shutting down',
+      '',
+    ].join('\n')
+    writeFileSync(script, [
+      'process.stdout.write(JSON.stringify({ event: "init" }) + "\\n")',
+      `process.stderr.write(${JSON.stringify(stderr)})`,
+      'process.exit(1)',
+      '',
+    ].join('\n'), 'utf8')
+
+    await assert.rejects(
+      () => runProcess({
+        executable: process.execPath,
+        args: [script],
+        cwd: dir,
+        stdin: `${JSON.stringify({ event: 'user', message: { role: 'user', content: [{ type: 'text', text: 'x'.repeat(400_000) }] } })}\n`,
+        windowsNoConsole: false,
+        timeoutMs: 30_000,
+      }),
+      error => {
+        assert.ok(error instanceof AgyProcessError)
+        assert.equal(error.code, 'AUTH_FAILED')
+        assert.equal(error.diagnostic?.stage, 'stdin')
+        assert.match(error.message, /not eligible/)
+        // Detection reads the whole stderr, not the last-line summary: the summary
+        // here is the shutdown line that follows the reason.
+        assert.match(String(error.diagnostic?.stderrSummary), /Language server shutting down/)
+        return true
+      },
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

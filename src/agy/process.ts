@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import { buildAgyChildEnv } from './child-env.js'
-import { spawnStderrDetail } from './errors.js'
+import { accountIneligibilityLine, safeAgyFailureMessage, spawnStderrDetail } from './errors.js'
 import type { IdleControlBinding } from './idle-gate.js'
 import { redactText } from './redact.js'
 import { AgyStreamProtocolError, encodeAgyUserMessage } from './stream-protocol.js'
@@ -91,7 +91,7 @@ export function isAgyExecutionMode(value: unknown): value is AgyExecutionMode {
 export class AgyProcessError extends Error {
   constructor(
     message: string,
-    readonly code: 'ABORTED' | 'SPAWN_FAILED' | 'INPUT_FAILED' | 'INPUT_TOO_LARGE' | 'OUTPUT_HANDLER_FAILED' | 'OUTPUT_LIMIT',
+    readonly code: 'ABORTED' | 'SPAWN_FAILED' | 'AUTH_FAILED' | 'INPUT_FAILED' | 'INPUT_TOO_LARGE' | 'OUTPUT_HANDLER_FAILED' | 'OUTPUT_LIMIT',
     options?: ErrorOptions,
     readonly diagnostic?: AgyProcessDiagnostic,
   ) {
@@ -707,6 +707,19 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
           stderrBytes,
           ...(stderrSummary === undefined ? {} : { stderrSummary }),
         })
+        // A Google-side account ineligibility looks exactly like this stdin flake:
+        // agy exits within milliseconds and the write lands on a closed pipe. Only
+        // the stderr text tells them apart, and only this path still has all of it.
+        const ineligibility = accountIneligibilityLine(stderr)
+        if (ineligibility !== undefined) {
+          rejectResult(new AgyProcessError(
+            safeAgyFailureMessage('AGY account is not eligible', ineligibility),
+            'AUTH_FAILED',
+            { cause: inputError instanceof Error ? inputError : new Error(String(inputError)) },
+            diagnostic,
+          ))
+          return
+        }
         rejectResult(new AgyProcessError(
           `Unable to write AGY stream-json input${diagnosticLabel(diagnostic)}`,
           'INPUT_FAILED',

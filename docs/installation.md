@@ -237,7 +237,7 @@ npx @deepseek-ai/dsh plugin --profile web remove dsh-agy-cli
 npx @deepseek-ai/dsh plugin --profile web add file:C:/Users/Jie/Projects/dsh-agy-cli/dsh-agy-cli-0.9.0.tgz
 ```
 
-复测时先打开项目文件夹，再创建新 Session。若仍失败，F12 的 `llm/stream` Preview 应保留具体 code：启动失败为 `AGY_SPAWN_FAILED`，stdin 写入失败为 `AGY_INPUT_FAILED`，输入帧超过上限为 `AGY_INPUT_TOO_LARGE`，工具响应协议错误为 `TOOL_PROTOCOL_*`，工作区不匹配为 `DSH_WORKSPACE_MISMATCH`；不应再无信息地落成 `AGY_REQUEST`。
+复测时先打开项目文件夹，再创建新 Session。若仍失败，F12 的 `llm/stream` Preview 应保留具体 code：启动失败为 `AGY_SPAWN_FAILED`，stdin 写入失败为 `AGY_INPUT_FAILED`（若 stderr 明说账号对该服务失格，则改报 `AGY_AUTH_FAILED`，且不进重试表），输入帧超过上限为 `AGY_INPUT_TOO_LARGE`，工具响应协议错误为 `TOOL_PROTOCOL_*`，工作区不匹配为 `DSH_WORKSPACE_MISMATCH`；不应再无信息地落成 `AGY_REQUEST`。
 
 ## 开发验证
 

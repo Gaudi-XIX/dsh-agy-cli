@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AgyAdapter } from '../lib/provider/agy.js'
-import { classifyAgyFailure, MAX_RETRY_AFTER_MS, parseAgyRetryAfterMs } from '../lib/agy/errors.js'
+import { accountIneligibilityLine, classifyAgyFailure, MAX_RETRY_AFTER_MS, parseAgyRetryAfterMs } from '../lib/agy/errors.js'
 
 function processResult(stderr = '', exitCode = 0, termination = exitCode === 0 ? 'completed' : 'non-zero') {
   return {
@@ -41,6 +41,39 @@ test('classifyAgyFailure maps authentication, quota, model, and context details'
     ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h12m27s. AGY_ERROR: {short_error: RESOURCE_EXHAUSTED (code 429), status: RESOURCE_EXHAUSTED, error_code: 429, code_kind: http, retryable: true}', 'QUOTA'],
   ]
   for (const [detail, expected] of cases) assert.equal(classifyAgyFailure(detail, 'AGY_EXIT'), expected)
+})
+
+test('classifyAgyFailure reports a permanent account ineligibility as AUTH', () => {
+  // cli-20261211_104429.log:124 (server_oauth.go:187) and the 403 body the same run
+  // wrote at :81-86. The account itself is ineligible for Antigravity, so no amount
+  // of waiting or retrying clears it -- it must not ride the stdin retry loop.
+  const cases = [
+    ['W1211 10:44:34.766904     452 server_oauth.go:187] Account ineligible: Your current account is not eligible for Antigravity. Verify your account to continue.', 'AUTH'],
+    ['Verify your account to continue.', 'AUTH'],
+    ['AGY_ERROR: {"error":{"status":"PERMISSION_DENIED","reason":"VALIDATION_REQUIRED"}}', 'AUTH'],
+  ]
+  for (const [detail, expected] of cases) assert.equal(classifyAgyFailure(detail, 'AGY_EXIT'), expected, detail)
+
+  // Every spelling the detector accepts, plus the excerpt handed to the operator.
+  for (const detail of [
+    'Account ineligible: your account is ineligible',
+    'Your current account is not eligible for Antigravity.',
+    'This account is not eligible for this service.',
+    'Please verify your account to continue.',
+    '{"reason":"validation_required"}',
+  ]) assert.equal(accountIneligibilityLine(detail), detail, detail)
+  assert.equal(accountIneligibilityLine('unrelated stderr noise'), undefined)
+})
+
+test('classifyAgyFailure keeps the loadCodeAssist EOF flake retryable', () => {
+  // The transient failure AGY_INPUT_FAILED exists for: agy dies 1-2s into startup
+  // because the local proxy reset loadCodeAssist, so our stdin write hits a closed
+  // pipe. Identical shape, healthy account -- the detector must not fire on the bare
+  // words "eligibility" or "EOF", or a retry-once flake becomes a permanent error.
+  const flake = 'E1013 16:03:20.943440 1 printmode.go:291] Print mode: eligibility check failed: failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF'
+  assert.equal(accountIneligibilityLine(flake), undefined)
+  assert.notEqual(classifyAgyFailure(flake, 'AGY_EXIT'), 'AUTH')
+  assert.equal(classifyAgyFailure(flake, 'AGY_EXIT'), 'TRANSPORT')
 })
 
 test('classifyAgyFailure maps slow-subscriber stream drops to retryable TRANSPORT', () => {

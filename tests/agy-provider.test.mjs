@@ -8,10 +8,11 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { AgyAdapter } from '../lib/provider/agy.js'
 import { SessionRegistry } from '../lib/session/store.js'
 import { FileSessionStore } from '../lib/session/file-store.js'
-import { buildAgyArgs } from '../lib/agy/process.js'
+import { AgyProcessError, buildAgyArgs } from '../lib/agy/process.js'
 import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
 import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
+import { AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 
 // History-image turns write the bridge cache under DSH_HOME. Without a
 // disposable root this file is exactly what used to grow ~/.dsh.
@@ -167,6 +168,27 @@ test('AgyAdapter exposes the DSH default bounded retry policy', () => {
   assert.equal(defaultAdapter.providerInfo('agy-test').name, 'Antigravity CLI')
   assert.throws(() => new AgyAdapter({ inputFrameLimitBytes: 127 }), /inputFrameLimitBytes must be an integer/)
   assert.throws(() => new AgyAdapter({ toolProtocolRepairRetries: 2 }), /toolProtocolRepairRetries must be an integer/)
+})
+
+test('A permanent account ineligibility is a terminal AGY_AUTH_FAILED outside the retry table', async () => {
+  // The account-level failure from cli-20261211_104429.log:124 shares the stdin-failure
+  // shape, so it is the one case where the code -- not just the message -- has to carry
+  // the verdict: AGY_INPUT_FAILED is retried up to maxRetries, an ineligible account
+  // never recovers by waiting.
+  assert.equal(AGY_RETRYABLE_CODES.includes('AGY_AUTH_FAILED'), false)
+  assert.equal(AGY_RETRYABLE_CODES.includes('AGY_INPUT_FAILED'), true)
+
+  const adapter = new AgyAdapter({}, {
+    runAgyProcess: async () => {
+      throw new AgyProcessError('AGY account is not eligible: Account ineligible: Your current account is not eligible for Antigravity.', 'AUTH_FAILED')
+    },
+  })
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of adapter.stream(request)) {}
+    },
+    error => error.code === 'AGY_AUTH_FAILED',
+  )
 })
 
 test('AgyAdapter maps AGY text deltas, final response, usage, and finish', async () => {
