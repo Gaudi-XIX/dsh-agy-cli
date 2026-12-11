@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Config, configuredModels, resolveModelCatalog, AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
+import { Config, configuredModels, readConfigValues, readLiveValue, resolveModelCatalog, AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 import { splitModelEffort } from '../lib/agy/effort.js'
 import {
   Config as ExportedConfig,
@@ -8,12 +8,12 @@ import {
   ConfigSchema as ExportedConfigSchema,
 } from '../lib/index.js'
 
-// Since the volatile mount fix, `enabled` resolves to a Volatile reference
-// (host hot-writes it at runtime); unwrap it for plain assertions.
+// Since the volatile mount fix every host-writable field resolves to a Volatile
+// reference (the host hot-reads/hot-writes them); unwrap them for plain assertions.
 const readEnabled = config => (config.enabled && typeof config.enabled.get === 'function' ? config.enabled.get() : config.enabled)
 
 test('Config applies safe M7 defaults and rejects invalid concurrency values', () => {
-  const config = Config({})
+  const config = readConfigValues(Config({}))
   assert.equal(readEnabled(config), false)
   assert.equal(config.minimumAgyVersion, '1.1.15')
   assert.equal(config.maxConcurrent, 4)
@@ -158,7 +158,7 @@ test('Config accepts explicit Agent capability presets and workspace roots', () 
   })
   // `enabled` resolves to a Volatile reference (hot-writable flag); unwrap it.
   assert.equal(readEnabled(config), false)
-  const rest = { ...config, enabled: undefined }
+  const rest = { ...readConfigValues(config), enabled: undefined }
   assert.deepEqual(rest, {
     enabled: undefined, // Volatile reference, asserted via readEnabled above
     provider: 'agy',
@@ -220,29 +220,30 @@ test('Config accepts explicit Agent capability presets and workspace roots', () 
 })
 
 test('Config parses zero-valued timeout budgets instead of rejecting them', () => {
-  const disabled = Config({ provider: 'agy', timeoutMs: 0, idleTimeoutMs: 0 })
+  const disabled = readConfigValues(Config({ provider: 'agy', timeoutMs: 0, idleTimeoutMs: 0 }))
   assert.equal(disabled.timeoutMs, 0)
   assert.equal(disabled.idleTimeoutMs, 0)
 })
 
 test('Config leaves the wall clock unset and defaults the idle budget to 30 minutes', () => {
-  const config = Config({})
+  const config = readConfigValues(Config({}))
   assert.equal(config.timeoutMs, undefined)
   assert.equal(config.idleTimeoutMs, 1_800_000)
 })
 
 test('Config keeps image input opt-in and supports the experimental bridge flag', () => {
-  assert.equal(Config({}).imageInput, undefined)
-  assert.equal(Config({}).transport, 'one-shot')
-  assert.equal(Config({}).persistentIdleTtlMs, 30_000)
-  assert.equal(Config({}).persistentReadyTimeoutMs, 10_000)
-  assert.equal(Config({}).persistentFallback, 'before-accept')
-  assert.equal(Config({ imageInput: 'experimental' }).imageInput, 'experimental')
+  const config = readConfigValues(Config({}))
+  assert.equal(config.imageInput, undefined)
+  assert.equal(config.transport, 'one-shot')
+  assert.equal(config.persistentIdleTtlMs, 30_000)
+  assert.equal(config.persistentReadyTimeoutMs, 10_000)
+  assert.equal(config.persistentFallback, 'before-accept')
+  assert.equal(readConfigValues(Config({ imageInput: 'experimental' })).imageInput, 'experimental')
 })
 
 test('Config accepts the explicit AGY-owned and DSH-owned tool policies', () => {
-  assert.equal(Config({ toolPolicy: 'agy-owned' }).toolPolicy, 'agy-owned')
-  assert.equal(Config({ toolPolicy: 'dsh-owned' }).toolPolicy, 'dsh-owned')
+  assert.equal(readConfigValues(Config({ toolPolicy: 'agy-owned' })).toolPolicy, 'agy-owned')
+  assert.equal(readConfigValues(Config({ toolPolicy: 'dsh-owned' })).toolPolicy, 'dsh-owned')
 })
 
 test('Config accepts a multi-model catalog and preserves the legacy model fallback', () => {
@@ -288,7 +289,7 @@ test('cordis.patch.yml defines DSH-owned bundle defaults while library defaults 
   assert.equal(sessionModeMatch?.[1], 'full')
 
   // Verify library defaults are disabled and reject
-  const libraryDefault = Config({})
+  const libraryDefault = readConfigValues(Config({}))
   assert.equal(readEnabled(libraryDefault), false)
   assert.equal(libraryDefault.toolPolicy, 'reject')
   assert.equal(libraryDefault.agent, 'dsh-agy-mcp-executor')
@@ -296,11 +297,11 @@ test('cordis.patch.yml defines DSH-owned bundle defaults while library defaults 
 
 test('public Config remains safe while BundleConfig exposes ready defaults', () => {
   assert.equal(readEnabled(ExportedConfig({})), false)
-  assert.equal(ExportedConfig({}).toolPolicy, 'reject')
+  assert.equal(readConfigValues(ExportedConfig({})).toolPolicy, 'reject')
   assert.equal(readEnabled(ExportedBundleConfig({})), true)
-  assert.equal(ExportedBundleConfig({}).toolPolicy, 'dsh-owned')
+  assert.equal(readConfigValues(ExportedBundleConfig({})).toolPolicy, 'dsh-owned')
   assert.equal(readEnabled(ExportedConfigSchema({})), false)
-  assert.equal(ExportedConfigSchema({}).toolPolicy, 'reject')
+  assert.equal(readConfigValues(ExportedConfigSchema({})).toolPolicy, 'reject')
 })
 
 test('package manifest exposes the doctor CLI with npm-normalized bin metadata', async () => {
@@ -329,6 +330,59 @@ test('readConfigFlag reads plain booleans and volatile references alike', async 
   // A reference whose getter throws must read as "off", never as "on": a broken
   // settings projection must not be able to enable a provider by accident.
   assert.equal(readConfigFlag({ get: () => { throw new Error('boom') } }), false)
+})
+
+test('readLiveValue passes plain values through and unwraps volatile references', () => {
+  assert.equal(readLiveValue('gemini'), 'gemini')
+  assert.equal(readLiveValue(0), 0)
+  assert.equal(readLiveValue(false), false)
+  assert.equal(readLiveValue({ get: () => 'gemini' }), 'gemini')
+  assert.equal(readLiveValue({ get: () => undefined }), undefined)
+  assert.equal(readLiveValue(undefined), undefined)
+  assert.equal(readLiveValue(null), undefined)
+})
+
+test('every host-writable config field is volatile and materializes back to a plain value', () => {
+  const parsed = Config({})
+  // schemastery resolves a volatile field to a live reference instead of the
+  // declared value; the enabled flag already resolved that way before this change.
+  const volatileFields = [
+    'enabled',
+    'model',
+    'sessionMode',
+    'imageInput',
+    'toolPolicy',
+    'idleTimeoutMs',
+    'timeoutMs',
+    'maxConcurrent',
+    'modelDiscovery',
+    'mcpBridge',
+    'promptContentLimitBytes',
+    'maxOutputBytes',
+  ]
+  for (const field of volatileFields) {
+    const value = parsed[field]
+    // Fields with no schema default (timeoutMs, imageInput) may resolve to
+    // undefined instead of a reference, so accept either shape here.
+    assert.ok(
+      value === undefined || typeof value.get === 'function',
+      field + ' must resolve to a volatile reference, got ' + typeof value,
+    )
+  }
+  const plain = readConfigValues(parsed)
+  assert.equal(plain.model, 'gemini-3.1-pro')
+  assert.equal(plain.modelDiscovery, 'auto')
+  assert.equal(plain.toolPolicy, 'reject')
+  assert.equal(plain.mcpBridge, true)
+  assert.equal(plain.sessionMode, 'full')
+  assert.equal(plain.idleTimeoutMs, 1_800_000)
+  assert.equal(plain.timeoutMs, undefined)
+  assert.equal(plain.imageInput, undefined)
+  assert.equal(plain.maxConcurrent, 4)
+  assert.equal(plain.promptContentLimitBytes, 180 * 1024)
+  assert.equal(plain.maxOutputBytes, 8 * 1024 * 1024)
+  assert.equal(readConfigValues(Config({ timeoutMs: 0, imageInput: 'experimental' })).timeoutMs, 0)
+  assert.equal(readConfigValues(Config({ imageInput: 'experimental' })).imageInput, 'experimental')
 })
 
 test('resolveModelCatalog merges one catalog and exposes every model', () => {

@@ -6,7 +6,7 @@ import type {
   LlmResolvedModelInfo,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { configuredModels, normalizeModelId, type Config, type ModelConfig } from './config.js'
+import { configuredModels, normalizeModelId, readConfigValues, type Config, type ModelConfig } from './config.js'
 
 const DEFAULT_PROVIDER = 'agy-mock'
 const DEFAULT_MOCK_MODEL = 'agy-mock-model'
@@ -41,8 +41,9 @@ export class MockAdapter extends LlmAdapter {
   private readonly response: string
   private readonly delayMs: number
 
-  constructor(config: Config = {}) {
+  constructor(rawConfig: Config = {}) {
     super()
+    const config = readConfigValues(rawConfig)
     this.model = config.model !== undefined ? normalizeModelId(config.model) : DEFAULT_MOCK_MODEL
     this.models = configuredModels({ ...config, model: this.model }).map(m => ({ ...m, id: normalizeModelId(m.id) }))
     this.response = config.response ?? DEFAULT_RESPONSE

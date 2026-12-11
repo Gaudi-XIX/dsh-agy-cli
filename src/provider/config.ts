@@ -286,14 +286,14 @@ export function createConfigSchema(defaults: {
     enabled: z.boolean().default(defaultEnabled).description('Enable AGY provider').volatile(),
     // The route is fixed by this plugin and is not a user-facing setting.
     provider: z.string().default('agy').description('Provider route id').hidden(),
-    model: z.string().default(DEFAULT_MODEL).description('Default model id (base, without -high/-medium/-low suffix)'),
+    model: z.string().default(DEFAULT_MODEL).description('Default model id (base, without -high/-medium/-low suffix)').volatile(),
     // Explicit catalogs are an advanced YAML escape hatch; the normal UI uses discovery.
     models: z.array(ModelConfig).default([]).description('Explicit model catalog; entries are base ids').hidden(),
-    modelDiscovery: z.union(['auto', 'off'] as const).default('auto').description('Discover models via agy models'),
+    modelDiscovery: z.union(['auto', 'off'] as const).default('auto').description('Discover models via agy models').volatile(),
     modelDiscoveryTtlMs: z.number().min(1_000).max(3_600_000).default(300_000).description('Discovery cache TTL ms').hidden(),
     modelDiscoveryTimeoutMs: z.number().min(100).max(30_000).default(10_000).description('Discovery timeout ms').hidden(),
-    toolPolicy: z.union(['reject', 'agy-owned', 'dsh-owned'] as const).default(defaultToolPolicy).description('Tool ownership policy'),
-    mcpBridge: z.boolean().default(true).description('Expose DSH tools to AGY over MCP instead of embedding their schemas in the prompt'),
+    toolPolicy: z.union(['reject', 'agy-owned', 'dsh-owned'] as const).default(defaultToolPolicy).description('Tool ownership policy').volatile(),
+    mcpBridge: z.boolean().default(true).description('Expose DSH tools to AGY over MCP instead of embedding their schemas in the prompt').volatile(),
     mcpToolAllowlist: z.array(z.string().pattern(/^\S(?:.*\S)?$/)).default([]).description('MCP tool projection allowlist; empty exposes every DSH tool'),
     mcpAdaptiveBaseOnly: z.boolean().default(true).description('Expose only base tools and discovery on MCP bridge by default').hidden(),
     toolResultFoldThresholdBytes: z.natural().min(256).max(1024 * 1024).default(2048).description('Fold historical tool outputs exceeding this byte size').hidden(),
@@ -302,23 +302,23 @@ export function createConfigSchema(defaults: {
     agentPreset: z.union(AGENT_PRESET_IDS).description('Optional agent preset'),
     workspaceRoot: z.string().pattern(/^\S(?:.*\S)?$/).description('Deprecated: use DSH session workspace').deprecated().hidden(),
     agyPath: z.string().default('').description('AGY executable path').hidden(),
-    timeoutMs: z.number().min(0).max(3_600_000).description('Optional wall-clock backstop per request ms; omitted or 0 means no ceiling').hidden(),
-    idleTimeoutMs: z.number().min(0).max(3_600_000).default(1_800_000).description('Inactivity budget per request ms; re-armed on every output line. 0 disables').hidden(),
+    timeoutMs: z.number().min(0).max(3_600_000).description('Optional wall-clock backstop per request ms; omitted or 0 means no ceiling').hidden().volatile(),
+    idleTimeoutMs: z.number().min(0).max(3_600_000).default(1_800_000).description('Inactivity budget per request ms; re-armed on every output line. 0 disables').hidden().volatile(),
     stdinMode: z.union(['hold', 'close'] as const).default('hold').description('Keep the request pipe open until AGY closes the turn (hold) or end it as soon as the frame is written (close)').hidden(),
-    sessionMode: z.union(['resume', 'full'] as const).default('full').description('Session mode'),
+    sessionMode: z.union(['resume', 'full'] as const).default('full').description('Session mode').volatile(),
     sessionStorePath: z.string().default('').description('Durable sessionId to conversationId map path; empty uses DSH_HOME/agy-cli/sessions.json'),
     minimumAgyVersion: z.string().pattern(/^\d+\.\d+\.\d+$/).default('1.1.15').description('Minimum AGY version').hidden(),
-    maxConcurrent: z.natural().min(1).max(64).default(4).description('Max concurrent AGY processes').hidden(),
+    maxConcurrent: z.natural().min(1).max(64).default(4).description('Max concurrent AGY processes').hidden().volatile(),
     maxQueue: z.natural().max(256).default(32).description('Max queue length').hidden(),
     queueTimeoutMs: z.natural().max(3_600_000).default(30_000).description('Queue timeout ms').hidden(),
     transport: z.union(['one-shot', 'persistent'] as const).default('one-shot').description('Transport mode').hidden(),
     persistentIdleTtlMs: z.number().min(0).max(3_600_000).default(30_000).description('Persistent idle TTL ms').hidden(),
     persistentReadyTimeoutMs: z.number().min(1).max(60_000).default(10_000).description('Persistent ready timeout ms').hidden(),
     persistentFallback: z.union(['never', 'before-accept'] as const).default('before-accept').description('Persistent fallback policy').hidden(),
-    maxOutputBytes: z.natural().min(1_024).max(64 * 1024 * 1024).default(8 * 1024 * 1024).description('Max output bytes').hidden(),
+    maxOutputBytes: z.natural().min(1_024).max(64 * 1024 * 1024).default(8 * 1024 * 1024).description('Max output bytes').hidden().volatile(),
     maxEventLineLength: z.natural().min(1_024).max(8 * 1024 * 1024).default(1_048_576).description('Max event line length').hidden(),
     inputFrameLimitBytes: z.natural().min(128).max(16 * 1024 * 1024).default(DEFAULT_INPUT_FRAME_LIMIT_BYTES).description('AGY input frame limit bytes').hidden(),
-    promptContentLimitBytes: z.natural().min(1024).max(16 * 1024 * 1024).default(DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES).description('AGY prompt content limit bytes').hidden(),
+    promptContentLimitBytes: z.natural().min(1024).max(16 * 1024 * 1024).default(DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES).description('AGY prompt content limit bytes').hidden().volatile(),
     maxSingleToolResultBytes: z.natural().min(1_024).max(512 * 1024).default(DEFAULT_MAX_SINGLE_TOOL_RESULT_BYTES).description('Maximum serialized tool result bytes').hidden(),
     maxHistoricalToolResultBytes: z.natural().min(1_024).max(2 * 1024 * 1024).default(DEFAULT_MAX_HISTORICAL_TOOL_RESULT_BYTES).description('Maximum historical tool result bytes').hidden(),
     toolProtocolRepairRetries: z.natural().max(1).default(1).description('Structured tool protocol repair retries').hidden(),
@@ -334,18 +334,18 @@ export function createConfigSchema(defaults: {
     tokenKeepaliveMs: z.number().min(0).max(3_600_000).default(60_000).description('Keyring token keep-alive check interval ms; 0 disables it').hidden(),
     tokenKeepaliveLeadMs: z.number().min(0).max(3_600_000).default(60_000).description('Renew the keyring token once it has less life than this ms').hidden(),
     tokenKeepaliveCwd: z.string().description('Working directory for the renewal run; defaults to the user profile directory').hidden(),
-    imageInput: z.union(['off', 'experimental'] as const).description('Image input mode'),
+    imageInput: z.union(['off', 'experimental'] as const).description('Image input mode').volatile(),
     response: z.string().default('AGY mock provider is ready.').description('Mock response').hidden(),
     delayMs: z.number().min(0).max(60_000).default(0).description('Mock delay ms').hidden(),
   })
 
-  // Field-level `.volatile()` (used on `enabled` so the host Models settings
-  // page can project this Config into a namespace) is rejected by schemastery
-  // when the schema is wrapped in z.transform — the wrapper puts the object at
-  // a wildcard path (`$.*.enabled`) which the volatile placement rules treat as
-  // non-fixed. The suffix normalization that used to live here moved to the
-  // consumers: agy.ts already normalizes model/models
-  // via normalizeModelId(), which covers every value this transform touched.
+  // Every field the host plugin page may read or write carries `.volatile()`:
+  // schemastery projects only volatile fields into the settings namespace, and a
+  // host mutation of a non-volatile field is refused as not volatile. Volatile
+  // placement needs a fixed object path, so this schema must not be wrapped in
+  // z.transform — the wrapper moves the fields under `$.*`, which the placement
+  // rules reject. Suffix normalization therefore lives in the consumers: agy.ts
+  // normalizes model/models via normalizeModelId().
   const schema = schemaBase
   const localized = (schema as any).i18n({
     'zh-CN': {
@@ -445,7 +445,7 @@ export const BundleConfig: z<Config> = createConfigSchema({ enabled: true, toolP
  * valid request targets and are handled by each adapter's resolveModel().
  */
 export function configuredModels(config: Pick<Config, 'model' | 'models'> = {}): readonly ModelConfig[] {
-  const fallbackId = config.model?.trim() || DEFAULT_MODEL
+  const fallbackId = readLiveValue<string>(config.model)?.trim() || DEFAULT_MODEL
   const entries = config.models !== undefined && config.models.length > 0
     ? config.models
     : [{ id: fallbackId }]
@@ -491,6 +491,57 @@ export function readConfigFlag(value: unknown): boolean {
     }
   }
   return false
+}
+
+/** A config field value as the host hands it over: plain, or a volatile live reference. */
+export type LiveConfigValue<T> = T | { get(): T }
+
+/**
+ * Unwrap a volatile live reference, passing plain values through unchanged.
+ *
+ * The host parses this plugin's Config schema before calling apply(), so every
+ * `.volatile()` field arrives as a `{ get() }` object rather than the value the
+ * profile declares. Comparing or coercing such a reference directly silently
+ * produces wrong results (`config.model !== undefined` is always true).
+ */
+export function readLiveValue<T>(value: LiveConfigValue<T> | undefined | null): T | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
+    return (value as { get(): T }).get()
+  }
+  return value as T
+}
+
+/**
+ * Materialize every volatile field of a host-merged config into one plain
+ * snapshot so consumers can compare and forward the values they declare.
+ * Non-volatile fields are copied through untouched.
+ */
+export function readConfigValues(config: Config = {}): Config {
+  const values: Config = { ...config }
+  // The parse output always owns a reference per volatile field, even when the
+  // value is unset; keep the snapshot shaped like the pre-volatile object so
+  // absence and an explicit value stay distinguishable to callers.
+  const materialize = <K extends keyof Config>(key: K, value: Config[K]): void => {
+    if (value === undefined) {
+      delete values[key]
+      return
+    }
+    values[key] = value
+  }
+  materialize('enabled', readConfigFlag(config.enabled))
+  materialize('model', readLiveValue<string>(config.model))
+  materialize('modelDiscovery', readLiveValue<'auto' | 'off'>(config.modelDiscovery))
+  materialize('toolPolicy', readLiveValue<ToolPolicy>(config.toolPolicy))
+  materialize('mcpBridge', readLiveValue<boolean>(config.mcpBridge))
+  materialize('timeoutMs', readLiveValue<number>(config.timeoutMs))
+  materialize('idleTimeoutMs', readLiveValue<number>(config.idleTimeoutMs))
+  materialize('sessionMode', readLiveValue<'resume' | 'full'>(config.sessionMode))
+  materialize('maxConcurrent', readLiveValue<number>(config.maxConcurrent))
+  materialize('maxOutputBytes', readLiveValue<number>(config.maxOutputBytes))
+  materialize('promptContentLimitBytes', readLiveValue<number>(config.promptContentLimitBytes))
+  materialize('imageInput', readLiveValue<'off' | 'experimental'>(config.imageInput))
+  return values
 }
 
 /** Normalize a possibly suffixed model id to its base (AGY effort tokens only). */

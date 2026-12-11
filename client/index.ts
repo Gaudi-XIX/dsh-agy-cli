@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-locale/client';
 import type { AccountPoolData, FamilyQuotaInfo, ManagedAccount, ModelQuotaInfo } from '../common/pool-types.ts';
+import { installBundleConfig } from './bundle-config.ts';
 import { BRAND_COLORS, BRAND_PATHS, UI_PATHS } from './brand-icons.ts';
 import { installAgyToolView } from './toolview.ts';
 import { installMermaidRendering } from './mermaid.ts';
@@ -1435,4 +1436,9 @@ export function apply(ctx: ClientContext): void {
 
 	// Interactive user decision & choice chips (recovered working tree).
 	ctx.effect(() => installDecisionChips());
+
+	// Plugins page detail panel: quota block + editable group settings, implemented
+	// in client/bundle-config.ts. Registration is skipped silently when the host
+	// exposes no configForms service, so this never breaks the rest of the client.
+	installBundleConfig(ctx);
 }

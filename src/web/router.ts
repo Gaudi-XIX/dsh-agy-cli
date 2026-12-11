@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config as ConfigType } from '../provider/config.js'
-import { configuredModels, normalizeModelId, readConfigFlag, resolveModelCatalog } from '../provider/config.js'
+import { configuredModels, normalizeModelId, readConfigFlag, readLiveValue, resolveModelCatalog } from '../provider/config.js'
 import type { AgyModelDiscovery } from '../agy/models.js'
 import { isLoopback, type DshWebServerLike } from '../mcp/endpoint.js'
 import { dshHome } from '../dsh-home.js'
@@ -997,7 +997,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           const peeked = modelDiscovery.peekCatalog()
           const disc = peeked ?? await withDeadline(
             modelDiscovery.discover(configured),
-            activeConfig.modelDiscoveryTimeoutMs ?? 10_000,
+            readLiveValue<number>(activeConfig.modelDiscoveryTimeoutMs) ?? 10_000,
           )
           if (disc === undefined) {
             catalogSource = 'unavailable'
@@ -1016,7 +1016,8 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
       }
       const { visible } = resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort)
 
-      const defaultModel = overrides.defaultModel ?? (activeConfig.model ? normalizeModelId(activeConfig.model) : 'gemini-3.8-flash')
+      const configuredModel = readLiveValue<string>(activeConfig.model)
+      const defaultModel = overrides.defaultModel ?? (configuredModel ? normalizeModelId(configuredModel) : 'gemini-3.8-flash')
       const defaultEffort = overrides.defaultEffort ?? visible.find(model => model.id === defaultModel)?.defaultEffort ?? ''
 
       const identity = await readIdentityFromKeyring()

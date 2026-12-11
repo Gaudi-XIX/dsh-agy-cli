@@ -99,6 +99,7 @@ import { createOutputSanitizer } from './transform/sanitizer.js'
 import {
   AGY_RETRYABLE_CODES,
   configuredModels,
+  readConfigValues,
   DEFAULT_AGENT,
   DEFAULT_MODEL,
   deriveDefaultEffort,
@@ -1308,8 +1309,11 @@ export class AgyAdapter extends LlmAdapter {
   private currentModels: readonly ModelConfig[]
   private modelDiscoveryResult: AgyModelDiscoveryResult | undefined
 
-  constructor(config: Config = {}, dependencies: AgyAdapterDependencies = {}) {
+  constructor(rawConfig: Config = {}, dependencies: AgyAdapterDependencies = {}) {
     super()
+    // Volatile config fields arrive as live references from the host; unwrap them
+    // once here so the rest of the constructor compares plain values.
+    const config = readConfigValues(rawConfig)
     // Normalize the default model id; configured catalog entries keep their
     // original ids so resolveModelCatalog can derive their effort sets.
     this.model = normalizeModelId(config.model ?? DEFAULT_MODEL)

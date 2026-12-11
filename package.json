@@ -5,7 +5,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Run your own Gemini account in DSH via the official local Antigravity CLI: agy.exe sends and signs every request, credentials stay local, DSH owns the harness.",
+  "description": "Run your Gemini account in DSH via the official local Antigravity CLI: agy.exe signs each request, credentials stay local, DSH owns tools and sandbox, shows quota, options editable on the plugin page.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",

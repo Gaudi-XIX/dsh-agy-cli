@@ -20,7 +20,7 @@ import type { ModelConfig, ToolPolicy } from './provider/config.js'
 import { MockAdapter } from './provider/mock.js'
 import { AgyModelDiscovery } from './agy/models.js'
 import { appendAgyDiagnosticRecord, AGY_DIAGNOSTIC_LOG_PATH } from './agy/log.js'
-import { configuredModels, readConfigFlag, resolveModelCatalog } from './provider/config.js'
+import { configuredModels, readConfigFlag, readConfigValues, resolveModelCatalog } from './provider/config.js'
 import { SessionRegistry } from './session/store.js'
 import { FileSessionStore, resolveSessionStorePath } from './session/file-store.js'
 import type { DshContextLookup, DshSessionStoreLike } from './dsh/context.js'
@@ -190,7 +190,7 @@ function resolveSettingsConfig(ctx: Context, config: ConfigType): ConfigType {
   // already is the live merged value. Direct library callers compose the LLM
   // service alone, which keeps working unchanged.
   void ctx
-  return config
+  return readConfigValues(config)
 }
 
 export function apply(ctx: Context, config: ConfigType): void {

@@ -18,6 +18,7 @@ import {
   Config as ConfigSchema,
   configuredModels,
   readConfigFlag,
+  readConfigValues,
   DEFAULT_AGENT,
   type Config,
   type ModelConfig,
@@ -149,7 +150,7 @@ function nodeMajorOf(version: string): number | null {
 export async function diagnoseProvider(
   options: ProviderDiagnosticOptions = {},
 ): Promise<ProviderDiagnosticResult> {
-  const config = ConfigSchema(options.config ?? {})
+  const config = readConfigValues(ConfigSchema(options.config ?? {}))
   const nodeVersion = options.nodeVersion ?? process.versions.node
   const nodeMajor = nodeMajorOf(nodeVersion)
   const nodeSupported = nodeMajor !== null && nodeMajor >= 20

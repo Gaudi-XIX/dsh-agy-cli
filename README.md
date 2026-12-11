@@ -3,11 +3,11 @@
 [![npm](https://img.shields.io/npm/v/dsh-agy-cli)](https://www.npmjs.com/package/dsh-agy-cli)
 [![license](https://img.shields.io/github/license/Gaudi-XIX/dsh-agy-cli)](LICENSE)
 
-在 DSH 里通过本机已登录的 Google Antigravity CLI（`agy`）用你的 Gemini 账号跑模型，走原来的套餐，不用另配 API Key。[DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 负责托管。
+在 [DSH](https://github.com/deepseek-ai/deepseek-harness) 里直接用你本机已登录的 Gemini 账号跑模型：每轮请求由官方 Antigravity CLI 的 `agy.exe` 自己发出并签名，不反代、不模拟协议、不改二进制，凭据存在你本机的 Windows 凭据管理器；工具执行、权限审批和工作区沙箱仍归 DSH，每一步可见可拦；额度在面板里直接看，常用项在插件详情页里改；无输出默认 30 分钟自动收尾。走原来的套餐，不用另配 API Key。
 
 > **先看你符不符合**：本机装好并登录官方 `agy` 就能用，已在 Windows 11 实测。没有 Antigravity 账号、想多账号轮换的，这插件不做。
 >
-> **你最该在意的账号安全**：每轮请求都由官方 `agy.exe` 自己发出、自己签名，不反代、不模拟协议、不改二进制，账号侧和你直接用官方客户端一样；凭据只留在本机。工具执行、权限审批、工作区沙箱仍归 DSH，每一步可见可拦。无输出默认 30 分钟自动收尾（显式配置墙钟时按墙钟阶梯终止），不卡死、不留孤儿进程。
+> **账号侧和你直接用官方客户端一样**：只走官方 CLI 自己的本地通道，插件不解析网页流量；显式配置墙钟时按墙钟阶梯终止，不卡死、不留孤儿进程。
 
 **这个插件的核心职责：**
 
