@@ -28,6 +28,8 @@ import {
 
 interface QuotaModelEntry {
   remainingFraction?: number
+  remainingAmount?: number
+  remaining_amount?: number
   resetTime?: string
 }
 
@@ -35,13 +37,16 @@ interface FamilyQuotaModelEntry {
   modelId: string
   displayName?: string
   remainingFraction?: number | undefined
+  remainingAmount?: number | undefined
   resetTime?: string | undefined
 }
 
 interface FamilyQuotaInfo {
   remainingFraction?: number | undefined
+  remainingAmount?: number | undefined
   resetTime?: string | undefined
   weeklyFraction?: number | undefined
+  weeklyAmount?: number | undefined
   weeklyResetTime?: string | undefined
   description?: string | undefined
   updatedAt?: number | undefined
@@ -57,6 +62,8 @@ interface QuotaSummaryBucket {
   window?: string
   resetTime?: string
   remainingFraction?: number
+  remainingAmount?: number
+  remaining_amount?: number
   description?: string
   disabled?: boolean
 }
@@ -70,6 +77,18 @@ interface QuotaSummaryGroup {
 interface QuotaSummaryResponse {
   groups?: QuotaSummaryGroup[]
   description?: string
+}
+
+// Upstream reports an integer count instead of a fraction for count-metered
+// buckets (remaining_amount on 1.5.29, remainingAmount in newer fixtures);
+// either spelling is accepted, a negative or non-finite value stays missing.
+function remainingAmountOf(record: object | null | undefined): number | undefined {
+  if (!record) return undefined
+  for (const key of ['remainingAmount', 'remaining_amount']) {
+    const value = (record as Record<string, unknown>)[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.floor(value)
+  }
+  return undefined
 }
 
 export function cordisPatchPath(): string {
@@ -645,8 +664,10 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
           : []
 
         let fiveHourFrac: number | undefined
+        let fiveHourAmount: number | undefined
         let fiveHourReset: string | undefined
         let weeklyFrac: number | undefined
+        let weeklyAmount: number | undefined
         let weeklyReset: string | undefined
 
         for (const b of group.buckets || []) {
@@ -659,11 +680,14 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
           const frac = typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction)
             ? Math.min(1, Math.max(0, b.remainingFraction))
             : undefined
+          const amount = remainingAmountOf(b)
           if (w.includes('5h') || w.includes('five_hour') || w.includes('5-hour')) {
             fiveHourFrac = frac
+            fiveHourAmount = amount
             fiveHourReset = b.resetTime
           } else if (w.includes('weekly') || w.includes('week')) {
             weeklyFrac = frac
+            weeklyAmount = amount
             weeklyReset = b.resetTime
           }
         }
@@ -674,11 +698,15 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
           // drained account render as "100% remaining".
           familyQuotas[fam]!.remainingFraction = fiveHourFrac
           familyQuotas[fam]!.resetTime = fiveHourReset
-          familyQuotas[fam]!.fiveHourUnknown = fiveHourFrac === undefined
+          familyQuotas[fam]!.fiveHourUnknown = fiveHourFrac === undefined && fiveHourAmount === undefined
           familyQuotas[fam]!.weeklyFraction = weeklyFrac
           familyQuotas[fam]!.weeklyResetTime = weeklyReset
-          familyQuotas[fam]!.weeklyUnknown = weeklyFrac === undefined
+          familyQuotas[fam]!.weeklyUnknown = weeklyFrac === undefined && weeklyAmount === undefined
           familyQuotas[fam]!.description = group.description
+          // A count is a reading. Only write the key when one was reported, so
+          // a fraction-only account's payload stays byte-identical to before.
+          if (fiveHourAmount !== undefined) familyQuotas[fam]!.remainingAmount = fiveHourAmount
+          if (weeklyAmount !== undefined) familyQuotas[fam]!.weeklyAmount = weeklyAmount
         }
       }
     }
@@ -693,12 +721,14 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
         const info = m?.quotaInfo
         const displayName = m?.displayName || id
 
+        const amount = remainingAmountOf(info)
         const entry: FamilyQuotaModelEntry = {
           modelId: id,
           displayName,
           remainingFraction: typeof info?.remainingFraction === 'number' && Number.isFinite(info.remainingFraction)
             ? Math.min(1, Math.max(0, info.remainingFraction))
             : undefined,
+          ...(amount === undefined ? {} : { remainingAmount: amount }),
           ...(info?.resetTime ? { resetTime: info.resetTime } : {}),
         }
         const lower = id.toLowerCase()

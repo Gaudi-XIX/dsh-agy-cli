@@ -26,6 +26,12 @@ export const GET_USER_STATUS_SAMPLE = JSON.stringify({
         quotaInfo: { remainingFraction: 0.3333, resetTime: '2026-11-25T06:00:00Z' },
       },
       {
+        // Count-metered model row: no fraction, only an integer count.
+        label: 'Gemini 3.8 Flash Counted',
+        modelOrAlias: { model: 'MODEL_PLACEHOLDER_M319' },
+        quotaInfo: { remaining_amount: 7, resetTime: '2026-11-25T06:00:00Z' },
+      },
+      {
         label: 'Gemini 4 Argon',
         modelOrAlias: { model: 'MODEL_PLACEHOLDER_M668' },
         disabled: true,
@@ -44,6 +50,8 @@ export const QUOTA_SUMMARY_SAMPLE = JSON.stringify({
         { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.8, resetTime: '2026-11-27T08:00:00.000Z' },
         { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.75, resetTime: '2026-11-25T06:00:00.000Z' },
         { bucketId: '3p-weekly', window: 'weekly', remainingAmount: 42, resetTime: '2026-11-27T08:00:00.000Z' },
+        { bucketId: 'gemini-counted', window: 'weekly', remainingFraction: 0.5, remainingAmount: 3, resetTime: '2026-11-27T08:00:00.000Z' },
+        { bucketId: 'gemini-both-absent', window: 'weekly', resetTime: '2026-11-27T08:00:00.000Z' },
       ],
     },
   ],

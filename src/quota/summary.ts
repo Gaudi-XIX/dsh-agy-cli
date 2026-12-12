@@ -4,13 +4,15 @@
 export interface ModelQuotaRow {
   label: string
   modelId: string
-  remainingFraction: number
+  remainingFraction?: number | undefined
+  remainingAmount?: number | undefined
   resetTime: string | null
 }
 
 export interface QuotaBucket {
   bucketId: string
-  remainingFraction: number
+  remainingFraction?: number | undefined
+  remainingAmount?: number | undefined
   resetTime: string | null
 }
 
@@ -47,6 +49,18 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
+// Upstream reports an integer count instead of a fraction for count-metered
+// buckets (remaining_amount on 1.5.29, remainingAmount in newer fixtures);
+// either spelling is accepted, a negative or non-finite value stays missing.
+function remainingAmountOf(record: object | null | undefined): number | undefined {
+  if (!record) return undefined
+  for (const key of ['remainingAmount', 'remaining_amount']) {
+    const value = (record as Record<string, unknown>)[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.floor(value)
+  }
+  return undefined
+}
+
 /** Parse GetUserStatus model quota rows. Disabled rows (no quota info) are skipped. */
 export function parseModelRows(responses: Record<string, unknown>[]): ModelQuotaRow[] {
   const rows: ModelQuotaRow[] = []
@@ -58,13 +72,15 @@ export function parseModelRows(responses: Record<string, unknown>[]): ModelQuota
       const record = asRecord(entry)
       if (!record || record['disabled'] === true) continue
       const quotaInfo = asRecord(record['quotaInfo'])
-      const remaining = quotaInfo?.['remainingFraction']
-      if (typeof remaining !== 'number' || !Number.isFinite(remaining)) continue
+      const fraction = quotaInfo?.['remainingFraction']
+      const remainingFraction = typeof fraction === 'number' && Number.isFinite(fraction) ? fraction : undefined
+      const remainingAmount = remainingAmountOf(quotaInfo)
+      if (remainingFraction === undefined && remainingAmount === undefined) continue
       const modelOrAlias = asRecord(record['modelOrAlias'])
       const modelId = typeof modelOrAlias?.['model'] === 'string' ? (modelOrAlias['model'] as string) : ''
       const label = typeof record['label'] === 'string' ? (record['label'] as string) : modelId
       const resetTime = typeof quotaInfo?.['resetTime'] === 'string' ? (quotaInfo['resetTime'] as string) : null
-      rows.push({ label, modelId, remainingFraction: remaining, resetTime })
+      rows.push({ label, modelId, remainingFraction, remainingAmount, resetTime })
     }
   }
   return rows
@@ -83,11 +99,13 @@ export function parseSummaryBuckets(responses: Record<string, unknown>[]): Quota
       for (const bucketEntry of bucketList) {
         const bucket = asRecord(bucketEntry)
         if (!bucket) continue
-        const remaining = bucket['remainingFraction']
-        if (typeof remaining !== 'number' || !Number.isFinite(remaining)) continue
+        const fraction = bucket['remainingFraction']
+        const remainingFraction = typeof fraction === 'number' && Number.isFinite(fraction) ? fraction : undefined
+        const remainingAmount = remainingAmountOf(bucket)
+        if (remainingFraction === undefined && remainingAmount === undefined) continue
         const bucketId = typeof bucket['bucketId'] === 'string' ? (bucket['bucketId'] as string) : ''
         const resetTime = typeof bucket['resetTime'] === 'string' ? (bucket['resetTime'] as string) : null
-        buckets.push({ bucketId, remainingFraction: remaining, resetTime })
+        buckets.push({ bucketId, remainingFraction, remainingAmount, resetTime })
       }
     }
   }
@@ -110,19 +128,25 @@ export function formatCountdown(resetTime: string | null, nowMs: number): string
   return `${minutes}m`
 }
 
+/** A fraction renders as a percentage; a count-metered row renders its integer. */
+function remainingReading(row: { remainingFraction?: number | undefined; remainingAmount?: number | undefined }): string {
+  if (typeof row.remainingFraction === 'number') return `${Math.round(row.remainingFraction * 1000) / 10}%`
+  return row.remainingAmount === undefined ? '未知' : String(row.remainingAmount)
+}
+
 /** Render the human-readable report; empty model list yields a readable notice. */
 export function renderReport(models: ModelQuotaRow[], buckets: QuotaBucket[], nowMs = Date.now()): string {
   if (models.length === 0) return '[quota] 语言服务器响应中没有可解析的模型配额行。'
   const lines: string[] = []
   for (const model of models) {
-    const percent = Math.round(model.remainingFraction * 1000) / 10
-    lines.push(`${model.label || model.modelId}: 剩余 ${percent}%,重置倒计时 ${formatCountdown(model.resetTime, nowMs)}`)
+    const reading = remainingReading(model)
+    lines.push(`${model.label || model.modelId}: 剩余 ${reading},重置倒计时 ${formatCountdown(model.resetTime, nowMs)}`)
   }
   if (buckets.length > 0) {
     lines.push('周/5小时配额桶:')
     for (const bucket of buckets) {
-      const percent = Math.round(bucket.remainingFraction * 1000) / 10
-      lines.push(`  ${bucket.bucketId}: 剩余 ${percent}%,重置倒计时 ${formatCountdown(bucket.resetTime, nowMs)}`)
+      const reading = remainingReading(bucket)
+      lines.push(`  ${bucket.bucketId}: 剩余 ${reading},重置倒计时 ${formatCountdown(bucket.resetTime, nowMs)}`)
     }
   }
   return lines.join('\n')

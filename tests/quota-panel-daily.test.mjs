@@ -54,6 +54,10 @@ const seenRequests = []
 // Flipping this makes the fixture answer without them so the catalog fallback
 // (the only remaining consumer of the 133 KB model list) can be exercised.
 let summaryWithoutGroups = false
+// Appends an amount-only weekly bucket AFTER the fraction bucket, so the later
+// bucket wins: the family ends up with a count and no fraction, which is the
+// shape a count-metered (1.5.29) account reports.
+let summaryWithCountedBucket = false
 
 function interceptHttps() {
   const originalRequest = https.request
@@ -103,6 +107,9 @@ function payloadFor(options) {
           buckets: [
             { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.008289657533168793, resetTime: '2026-10-23T22:00:21Z' },
             { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9950103163719177, resetTime: '2026-10-20T06:05:46Z' },
+            ...(summaryWithCountedBucket
+              ? [{ bucketId: 'gemini-weekly-counted', window: 'weekly', remainingAmount: 42, resetTime: '2026-10-23T22:00:21Z' }]
+              : []),
           ],
         },
         {
@@ -351,6 +358,75 @@ test('a summary that reports groups is answered without fetching the model catal
     const quotas = resp.json.pool.accounts[0].quotas
     assert.equal(quotas.google.weeklyFraction, 0.008289657533168793)
     assert.equal(quotas.google.remainingFraction, 0.9950103163719177)
+
+    dispose()
+  } finally {
+    restore()
+  }
+})
+
+// A count-metered account reports `remaining_amount` and no fraction. The bucket
+// still has to reach the payload, and an "unknown" flag would be a lie: a count
+// is a reading.
+test('a count bucket reaches the payload as weeklyAmount and clears the unknown flag', async () => {
+  seenRequests.length = 0
+  summaryWithCountedBucket = true
+  const restore = interceptHttps()
+  try {
+    const ws = fakeWebServer()
+    const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
+
+    const refresh = ws.routes.get('/plugins/agy-cli/pool/refresh-quota')
+    await new Promise((resolve) => {
+      const resp = fakeResponse()
+      resp.res.on('finish', resolve)
+      refresh.handler(fakeRequest('POST', '/plugins/agy-cli/pool/refresh-quota'), resp.res)
+    })
+
+    const status = ws.routes.get('/plugins/agy-cli/status')
+    const resp = fakeResponse()
+    await new Promise((resolve) => {
+      resp.res.on('finish', resolve)
+      status.handler(fakeRequest('GET', '/plugins/agy-cli/status'), resp.res)
+    })
+
+    const quotas = resp.json.pool.accounts[0].quotas
+    assert.equal(quotas.google.weeklyAmount, 42)
+    assert.equal(quotas.google.weeklyFraction, undefined)
+    assert.equal(quotas.google.weeklyUnknown, false)
+
+    dispose()
+  } finally {
+    summaryWithCountedBucket = false
+    restore()
+  }
+})
+
+// The 1.5.28 payload must stay byte-identical: when upstream reports only
+// fractions, no count key may appear at all.
+test('a fraction-only payload carries no extra quota key', async () => {
+  seenRequests.length = 0
+  const restore = interceptHttps()
+  try {
+    const ws = fakeWebServer()
+    const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
+
+    const refresh = ws.routes.get('/plugins/agy-cli/pool/refresh-quota')
+    await new Promise((resolve) => {
+      const resp = fakeResponse()
+      resp.res.on('finish', resolve)
+      refresh.handler(fakeRequest('POST', '/plugins/agy-cli/pool/refresh-quota'), resp.res)
+    })
+
+    const status = ws.routes.get('/plugins/agy-cli/status')
+    const resp = fakeResponse()
+    await new Promise((resolve) => {
+      resp.res.on('finish', resolve)
+      status.handler(fakeRequest('GET', '/plugins/agy-cli/status'), resp.res)
+    })
+
+    assert.ok(!resp.body.includes('remainingAmount'), 'remainingAmount must be absent when upstream reports no count')
+    assert.ok(!resp.body.includes('weeklyAmount'), 'weeklyAmount must be absent when upstream reports no count')
 
     dispose()
   } finally {

@@ -65,21 +65,58 @@ test('parseDelimitedJson accepts single documents and newline-delimited fragment
 
 test('parseModelRows keeps quota rows and skips disabled or empty ones', () => {
   const rows = parseModelRows(parseDelimitedJson(GET_USER_STATUS_SAMPLE))
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 3)
   assert.equal(rows[0].label, 'Gemini 3.8 Flash')
   assert.equal(rows[0].remainingFraction, 0.75)
   assert.equal(rows[0].resetTime, '2026-11-25T06:00:00Z')
   assert.equal(rows[1].modelId, 'MODEL_PLACEHOLDER_M400')
+  // A count-metered row keeps its place even though it reports no fraction.
+  assert.equal(rows[2].remainingAmount, 7)
+  assert.equal(rows[2].remainingFraction, undefined)
   assert.deepEqual(parseModelRows([]), [])
 })
 
-test('parseSummaryBuckets reads groups[].buckets[] and skips amount-only buckets', () => {
+test('parseSummaryBuckets reads groups[].buckets[] for both reading shapes', () => {
   const buckets = parseSummaryBuckets(parseDelimitedJson(QUOTA_SUMMARY_SAMPLE))
-  assert.equal(buckets.length, 2)
+  assert.equal(buckets.length, 4)
   assert.equal(buckets[0].bucketId, 'gemini-weekly')
   assert.equal(buckets[0].remainingFraction, 0.8)
   assert.equal(buckets[1].bucketId, 'gemini-5h')
+  assert.equal(buckets[2].bucketId, '3p-weekly')
+  assert.equal(buckets[2].remainingAmount, 42)
+  assert.equal(buckets[2].remainingFraction, undefined)
+  assert.equal(buckets[3].bucketId, 'gemini-counted')
+  assert.equal(buckets[3].remainingFraction, 0.5)
+  assert.equal(buckets[3].remainingAmount, 3)
+  // The bucket that reports neither a fraction nor a count is the only one dropped.
   assert.deepEqual(parseSummaryBuckets([]), [])
+})
+
+test('count-only buckets are collected, not skipped, under either field spelling', () => {
+  const camel = parseSummaryBuckets([{ groups: [{ buckets: [{ bucketId: 'camel', window: 'weekly', remainingAmount: 12 }] }] }])
+  assert.equal(camel.length, 1)
+  assert.equal(camel[0].remainingAmount, 12)
+  assert.equal(camel[0].remainingFraction, undefined)
+  const snake = parseSummaryBuckets([{ groups: [{ buckets: [{ bucketId: 'snake', window: 'weekly', remaining_amount: 9 }] }] }])
+  assert.equal(snake.length, 1)
+  assert.equal(snake[0].remainingAmount, 9)
+})
+
+test('both-absent rows are skipped so a missing reading never renders as zero', () => {
+  const buckets = parseSummaryBuckets([{ groups: [{ buckets: [{ bucketId: 'empty', window: 'weekly' }] }] }])
+  assert.deepEqual(buckets, [])
+  const rows = parseModelRows([{
+    userStatus: {
+      models: [
+        { label: 'No quota info', quotaInfo: {} },
+        { label: 'Negative count', quotaInfo: { remaining_amount: -5 } },
+        { label: 'Fraction only', quotaInfo: { remainingFraction: 0 } },
+      ],
+    },
+  }])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].label, 'Fraction only')
+  assert.equal(rows[0].remainingFraction, 0)
 })
 
 test('formatCountdown renders readable countdowns and tolerant fallbacks', () => {
@@ -99,6 +136,10 @@ test('renderReport lists per-model percentage and countdown, and handles empty i
   assert.ok(report.includes('Gemini 3.8 Flash: 剩余 75%,重置倒计时 6h0m'))
   assert.ok(report.includes('Gemini 3.8 Pro: 剩余 33.3%'))
   assert.ok(report.includes('gemini-weekly: 剩余 80%'))
+  assert.ok(report.includes('3p-weekly: 剩余 42'))
+  assert.ok(report.includes('gemini-counted: 剩余 50%'))
+  assert.ok(report.includes('Gemini 3.8 Flash Counted: 剩余 7'))
+  assert.ok(!report.includes('gemini-both-absent'))
   assert.ok(!report.includes('Argon'))
   assert.ok(renderReport([], [], now).includes('没有可解析的模型配额行'))
 })

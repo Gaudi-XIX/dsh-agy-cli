@@ -182,3 +182,69 @@ test('gate probe retries once on a transient empty-stdout failure (flaky probe)'
     await rmSandbox(parent)
   }
 })
+
+// The staged-image exception is a path SHAPE rule. Every input below names the
+// staged marker; ten of the eleven would have been allowed by the old two checks
+// (the `file url` form was already denied, it does not look like an absolute
+// path), so each of those ten is one lexical rejection the gate must now make,
+// and the eleventh is one the old checks must keep denying.
+test('lexical deny: staged-image lookalikes with an illegal shape are denied', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('lexical-deny-ws')
+  const BS = String.fromCharCode(92)
+  try {
+    const decide = (name, args) => JSON.parse(spawnSync('cmd.exe', ['/c', '"' + sandbox.gateCmdPath + '"'], {
+      cwd: sandbox.sandboxDir,
+      input: JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name, args } }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      shell: false,
+    }).stdout).decision
+
+    const base = 'C:' + BS + 'Users' + BS + 'toast' + BS + 'AppData' + BS + 'Local' + BS + 'Temp'
+    const denied = [
+      ['dotdot traversal', base + BS + 'dsh-agy-image-1' + BS + '..' + BS + '..' + BS + 'Windows' + BS + 'system.ini'],
+      ['dot segment', base + BS + 'dsh-agy-image-1' + BS + '.' + BS + 'a.png'],
+      ['device question prefix', BS + BS + '?' + BS + 'C:' + BS + 'tmp' + BS + 'dsh-agy-image-1' + BS + 'a.png'],
+      ['device dot prefix', BS + BS + '.' + BS + 'C:' + BS + 'tmp' + BS + 'dsh-agy-image-1' + BS + 'a.png'],
+      ['unc share', BS + BS + 'server' + BS + 'share' + BS + 'dsh-agy-image-1' + BS + 'a.png'],
+      ['alternate data stream', 'C:' + BS + 'x' + BS + 'dsh-agy-image-1:stream'],
+      ['stream on the last segment', base + BS + 'dsh-agy-image-1' + BS + 'a.png:stream'],
+      ['trailing dot segment', base + BS + 'dsh-agy-image-1.' + BS + 'a.png'],
+      ['trailing space segment', base + BS + 'dsh-agy-image-1 ' + BS + 'a.png'],
+      ['file url', 'file:///C:/tmp/dsh-agy-image-1/a.png'],
+      ['control character', base + BS + 'dsh-agy-image-1' + BS + 'a' + String.fromCharCode(7) + '.png'],
+    ]
+    for (const [label, candidate] of denied) {
+      assert.equal(decide('view_file', { AbsolutePath: candidate }), 'deny', label)
+    }
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
+// The rejection list must not touch the shapes the provider actually stages.
+test('legal staged paths stay allowed under the lexical list', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('legal-staged-ws')
+  const BS = String.fromCharCode(92)
+  try {
+    const decide = (name, args) => JSON.parse(spawnSync('cmd.exe', ['/c', '"' + sandbox.gateCmdPath + '"'], {
+      cwd: sandbox.sandboxDir,
+      input: JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name, args } }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      shell: false,
+    }).stdout).decision
+
+    const base = 'C:' + BS + 'Users' + BS + 'toast' + BS + 'AppData' + BS + 'Local' + BS + 'Temp'
+    const allowed = [
+      base + BS + 'dsh-agy-image-AbC123' + BS + 'sample.png',
+      'C:/tmp/dsh-agy-image-AbC123/sample.png',
+      'C:' + BS + 'Program Files' + BS + 'dsh-agy-image-x' + BS + 'a.png',
+    ]
+    for (const candidate of allowed) {
+      assert.equal(decide('view_file', { AbsolutePath: candidate }), 'allow', candidate)
+    }
+  } finally {
+    await rmSandbox(parent)
+  }
+})

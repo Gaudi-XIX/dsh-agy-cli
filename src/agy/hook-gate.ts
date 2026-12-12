@@ -67,9 +67,46 @@ const STAGED_IMAGE_MARKER = 'dsh-agy-image-'
 const BACKSLASH = String.fromCharCode(92)
 const SLASH = String.fromCharCode(47)
 
+// Lexical rejection list. The gate is written before this turn's staging
+// directory exists, so it cannot check containment; it only refuses shapes whose
+// Windows-normalised meaning would drift from the literal string.
+function hasControlCharacter(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+function hasUrlScheme(value) {
+  const index = value.indexOf(':' + SLASH + SLASH)
+  if (index <= 0) return false
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(value.slice(0, index))
+}
+
+function isDriveSegment(segment) {
+  return segment.length === 2 && /^[a-zA-Z]$/.test(segment.slice(0, 1)) && segment.slice(1, 2) === ':'
+}
+
+function hasIllegalSegment(normalized) {
+  const segments = normalized.split(SLASH)
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]
+    if (segment === '.' || segment === '..') return true
+    const last = segment.slice(-1)
+    if (last === '.' || last === ' ') return true
+    if (segment.includes(':') && !(i === 0 && isDriveSegment(segment))) return true
+  }
+  return false
+}
+
 function isStagedImagePath(value) {
   if (typeof value !== 'string' || !value.includes(STAGED_IMAGE_MARKER)) return false
+  if (hasControlCharacter(value)) return false
+  if (hasUrlScheme(value)) return false
   const normalized = value.split(BACKSLASH).join(SLASH)
+  if (normalized.startsWith(SLASH + SLASH)) return false
+  if (hasIllegalSegment(normalized)) return false
   if (normalized.startsWith(SLASH)) return true
   return /^[a-z]$/i.test(normalized.slice(0, 1)) && normalized.slice(1, 2) === ':'
 }
