@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -12,6 +12,7 @@ import { AgyProcessError, buildAgyArgs } from '../lib/agy/process.js'
 import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
 import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
+import { AGY_DIAGNOSTIC_LOG_PATH, AGY_MCP_BRIDGE_UNREACHABLE_EVENT } from '../lib/agy/log.js'
 import { AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 
 // History-image turns write the bridge cache under DSH_HOME. Without a
@@ -189,6 +190,60 @@ test('A permanent account ineligibility is a terminal AGY_AUTH_FAILED outside th
     },
     error => error.code === 'AGY_AUTH_FAILED',
   )
+})
+
+test('a spawn failure does not flag the tool bridge as unreachable', async () => {
+  // A failed spawn says nothing about whether the bridge was reachable: AGY may
+  // never have started. Only a completed turn that drew zero requests is a
+  // verdict, so this turn must leave no unreachable diagnostic behind.
+  const diagnosticOffset = () => {
+    const text = readFileSync(AGY_DIAGNOSTIC_LOG_PATH, 'utf8')
+    return text.trim().length === 0 ? 0 : text.trim().split('\n').length
+  }
+  const bridgeUrl = 'http://127.0.0.1:51303/api/dsh-agy-cli/mcp/abc'
+  const toolBridge = {
+    active: true,
+    setSession() {},
+    url: bridgeUrl,
+    registrationState: () => ({ kind: 'consistent' }),
+    endpoint: {
+      url: bridgeUrl,
+      token: 'tok',
+      requestStats: () => ({ count: 0, lastAt: undefined }),
+      setSession() {},
+      dispose() {},
+    },
+  }
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'dsh-owned',
+    modelDiscovery: 'off',
+  }, {
+    dshContext: trustedDshContext(),
+    resolveToolBridge: () => toolBridge,
+    runAgyProcess: async () => {
+      throw new AgyProcessError('agy could not be spawned', 'SPAWN_FAILED')
+    },
+  })
+  const before = diagnosticOffset()
+
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of adapter.stream({ ...request, sessionId: 'session-1', tools: [readFileTool] })) {}
+    },
+    error => error.code === 'AGY_SPAWN_FAILED',
+  )
+
+  const text = readFileSync(AGY_DIAGNOSTIC_LOG_PATH, 'utf8')
+  const appended = text.trim().length === 0 ? [] : text.trim().split('\n').slice(before)
+  const records = appended.flatMap(line => {
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return []
+    }
+  })
+  assert.equal(records.some(record => record.event === AGY_MCP_BRIDGE_UNREACHABLE_EVENT), false)
 })
 
 test('AgyAdapter maps AGY text deltas, final response, usage, and finish', async () => {

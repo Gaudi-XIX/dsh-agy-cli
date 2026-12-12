@@ -11,6 +11,7 @@ import {
 } from '../lib/agy/log.js'
 import {
   AGY_MCP_SERVER_NAME,
+  isOwnedEntry,
   readAgyMcpRegistration,
   registerAgyMcpServer,
 } from '../lib/mcp/agy-registration.js'
@@ -103,6 +104,9 @@ test('readAgyMcpRegistration: missing, drift, and foreign entry verdicts', async
     })
 
     // Owned entry that still points at a port nothing listens on any more.
+    // Start from an empty file: the write path now refuses to replace a foreign
+    // entry, which is exactly what the assertion above pinned.
+    await writeFile(configPath(root), JSON.stringify({ mcpServers: {} }), 'utf8')
     await registerAgyMcpServer({ url: 'http://127.0.0.1:44444/stale', token: 'stale-token' }, {
       configRoot: root,
       settingsRoot: root,
@@ -187,6 +191,53 @@ test('bridge per-turn check: drifted registration is rewritten and leaves a diag
   }
 })
 
+test('mount leaves a foreign dsh entry untouched and records it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-mount-foreign-'))
+  try {
+    const foreign = { type: 'http', url: 'http://example.test/mcp' }
+    await writeFile(configPath(root), JSON.stringify({
+      mcpServers: { [AGY_MCP_SERVER_NAME]: foreign },
+    }), 'utf8')
+    const offset = await diagnosticLineCount()
+    const { bridge } = await startBridge(root)
+    try {
+      assert.equal(bridge.active, true, 'a foreign entry does not take the bridge down')
+      assert.deepEqual(bridge.registrationState(), { kind: 'foreign', currentUrl: foreign.url })
+      const onDisk = JSON.parse(await readFile(configPath(root), 'utf8'))
+      assert.deepEqual(onDisk.mcpServers[AGY_MCP_SERVER_NAME], foreign, 'the user entry is preserved verbatim')
+      const appended = await diagnosticsAfter(offset)
+      assert.equal(appended.at(-1).event, AGY_MCP_REGISTRATION_EVENT)
+      assert.equal(appended.at(-1).outcome, 'foreign-entry')
+    } finally {
+      await bridge.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('mount creates a missing dsh entry and records the rewrite', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-mount-missing-'))
+  try {
+    const offset = await diagnosticLineCount()
+    const { bridge } = await startBridge(root)
+    try {
+      const onDisk = JSON.parse(await readFile(configPath(root), 'utf8'))
+      const entry = onDisk.mcpServers[AGY_MCP_SERVER_NAME]
+      assert.ok(isOwnedEntry(entry), 'mount wrote an entry this plugin owns')
+      assert.equal(entry.url, bridge.url)
+      assert.equal(bridge.registrationState().kind, 'consistent')
+      const appended = await diagnosticsAfter(offset)
+      assert.equal(appended.at(-1).event, AGY_MCP_REGISTRATION_EVENT)
+      assert.equal(appended.at(-1).outcome, 'rewritten')
+    } finally {
+      await bridge.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('reachable not recorded: a request counts before the bearer gate and no diagnostic is judged', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agy-mcp-reachable-'))
   try {
@@ -205,6 +256,7 @@ test('reachable not recorded: a request counts before the bearer gate and no dia
       const record = bridgeUnreachableRecord({
         toolSchemaCount: 1,
         useToolBridge: true,
+        turnSucceeded: true,
         requestDelta: stats.count,
         registeredUrl: bridge.url,
         lastRequestAt: stats.lastAt,
@@ -221,28 +273,32 @@ test('reachable not recorded: a request counts before the bearer gate and no dia
 })
 
 test('unreachable recorded: schemas advertised with zero requests produce one diagnostic', () => {
-  const record = bridgeUnreachableRecord({
+  const input = {
     toolSchemaCount: 129,
     useToolBridge: true,
+    turnSucceeded: true,
     requestDelta: 0,
     registeredUrl: 'http://127.0.0.1:51303/api/dsh-agy-cli/mcp/abc',
     lastRequestAt: undefined,
     registrationState: { kind: 'consistent' },
     at: 123,
-  })
+  }
+  const record = bridgeUnreachableRecord(input)
   assert.equal(record.event, 'agy.mcp.bridge-unreachable')
   assert.equal(record.event, AGY_MCP_BRIDGE_UNREACHABLE_EVENT)
   assert.equal(record.registeredUrl, 'http://127.0.0.1:51303/api/dsh-agy-cli/mcp/abc')
   assert.deepEqual(record.registrationState, { kind: 'consistent' })
   assert.equal(record.at, 123)
 
+  // A turn that did not succeed may never have run AGY at all: no verdict.
+  assert.equal(bridgeUnreachableRecord({ ...input, turnSucceeded: false }), undefined)
   // Text-only turns and turns the bridge never carried are not unreachable.
-  assert.equal(bridgeUnreachableRecord({ ...record, toolSchemaCount: 0, requestDelta: 0 }), undefined)
-  assert.equal(bridgeUnreachableRecord({ ...record, useToolBridge: false }), undefined)
+  assert.equal(bridgeUnreachableRecord({ ...input, toolSchemaCount: 0, requestDelta: 0 }), undefined)
+  assert.equal(bridgeUnreachableRecord({ ...input, useToolBridge: false }), undefined)
   // A caller did arrive: the bridge is reachable even if AGY called no tools.
-  assert.equal(bridgeUnreachableRecord({ ...record, requestDelta: 2 }), undefined)
+  assert.equal(bridgeUnreachableRecord({ ...input, requestDelta: 2 }), undefined)
   // No counter window (endpoint unavailable) means no verdict.
-  assert.equal(bridgeUnreachableRecord({ ...record, requestDelta: undefined }), undefined)
+  assert.equal(bridgeUnreachableRecord({ ...input, requestDelta: undefined }), undefined)
 })
 
 async function diagnosticLineCount() {

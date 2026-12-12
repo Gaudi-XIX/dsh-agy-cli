@@ -308,21 +308,28 @@ async function clearAllowRules(options: AgyMcpRegistrationOptions): Promise<bool
 }
 
 /**
- * Write (or replace) this plugin's AGY MCP server entry. Returns the config
- * path so callers can report it. Foreign entries are preserved untouched.
+ * Write (or replace) this plugin's AGY MCP server entry. Returns false when the
+ * on-disk entry belongs to someone else; that entry is left untouched.
  */
 export async function registerAgyMcpServer(
   entry: AgyMcpEntry,
   options: AgyMcpRegistrationOptions = {},
-): Promise<AgyMcpConfigFile> {
+): Promise<boolean> {
   const path = mcpConfigPath(options)
   const root = await readConfig(path)
   const servers = root.mcpServers as Record<string, unknown>
+  const current = servers[AGY_MCP_SERVER_NAME]
+  // A server named "dsh" that this plugin did not write belongs to the user;
+  // the same isOwnedEntry verdict the cleanup path uses decides it here.
+  if (current !== undefined && !isOwnedEntry(current)) {
+    options.logger?.(`AGY MCP server "${AGY_MCP_SERVER_NAME}" at ${path} is not owned by this plugin; leaving it in place`)
+    return false
+  }
   servers[AGY_MCP_SERVER_NAME] = entryFor(entry)
   await writeConfig(path, { ...root, mcpServers: servers })
   options.logger?.(`registered AGY MCP server "${AGY_MCP_SERVER_NAME}" at ${path}`)
   await writeAllowRules([agyAllowRule()], options)
-  return { path, root }
+  return true
 }
 
 /**

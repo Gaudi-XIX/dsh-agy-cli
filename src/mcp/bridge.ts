@@ -292,40 +292,32 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
   }
 
   try {
-    await registerAgyMcpServer(
-      {
-        url: liveUrl,
-        token: endpoint.token,
-        // No tool list travels here on purpose: the allow rule this bridge
-        // needs is the server-wide wildcard `mcp(dsh/*)`, so a DSH tool that
-        // appears later is covered the moment it shows up in `tools/list`
-        // without rewriting the AGY settings file. The per-turn projection in
-        // `listTools` is the scoped one that matters.
-      },
-      registrationOptions,
-    )
-    // The write is not proof of what landed: AGY rewrites this file on its own
-    // schedule, so confirm the entry points back at this endpoint before the
-    // bridge calls itself live. Drift is corrected through the single write
-    // path; a foreign entry is reported and left alone.
+    // Reads come before writes: writing first makes our own entry the thing we
+    // then read, so the foreign and missing verdicts would never be reachable.
     const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
-    if (observed.kind === 'drift' || observed.kind === 'missing') {
-      await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
-      registrationState = { kind: 'consistent' }
-      recordRegistration({
-        outcome: 'rewritten',
-        previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
-        url: liveUrl,
-      })
-    } else if (observed.kind === 'foreign') {
-      registrationState = observed
-      recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: observed.currentUrl })
-    } else if (observed.kind === 'unreadable') {
+    if (observed.kind === 'unreadable') {
       recordRegistration({ outcome: 'unreadable', message: observed.error })
       endpoint.dispose()
       return inactive(`AGY mcp_config.json is unreadable: ${observed.error}`)
-    } else {
+    } else if (observed.kind === 'foreign') {
       registrationState = observed
+      recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: observed.currentUrl })
+    } else if (observed.kind === 'consistent') {
+      registrationState = observed
+    } else {
+      const written = await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
+      if (written) {
+        registrationState = { kind: 'consistent' }
+        recordRegistration({
+          outcome: 'rewritten',
+          previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
+          url: liveUrl,
+        })
+      } else {
+        // The entry changed between our read and this write: leave it alone.
+        registrationState = { kind: 'foreign', currentUrl: undefined }
+        recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: undefined })
+      }
     }
   } catch (error) {
     endpoint.dispose()

@@ -470,6 +470,30 @@ test('AGY MCP cleanup leaves a foreign server that happens to be named dsh', asy
   }
 })
 
+test('AGY MCP registration refuses to overwrite a foreign server named dsh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-refuse-'))
+  try {
+    const configPath = join(root, 'mcp_config.json')
+    const original = JSON.stringify({
+      mcpServers: { [AGY_MCP_SERVER_NAME]: { type: 'http', url: 'http://example.test/mcp' } },
+    })
+    await writeFile(configPath, original, 'utf8')
+
+    const written = await registerAgyMcpServer(
+      { url: 'http://127.0.0.1:9/x', token: 'tok' },
+      { configRoot: root, settingsRoot: root },
+    )
+
+    assert.equal(written, false, 'a foreign entry is reported, not adopted')
+    assert.equal(await readFile(configPath, 'utf8'), original, 'the config is byte-for-byte unchanged')
+    assert.equal((await readFile(configPath, 'utf8')).includes('http://127.0.0.1:9/x'), false)
+    assert.equal(await readFile(join(root, 'settings.json'), 'utf8').catch(() => undefined), undefined,
+      'no allow rule is written for a server this plugin does not own')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('AGY settings are written one directory above the MCP config, not beside it', async () => {
   // Measured against the real CLI: a rule placed in the `settings.json` next to
   // `mcp_config.json` never reaches the Allow table AGY logs at startup, while

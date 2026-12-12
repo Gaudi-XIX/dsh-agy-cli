@@ -831,17 +831,18 @@ export function mapAgyUsage(raw: Record<string, unknown>): TokenUsage {
   }
 }
 
-/** Zero requests for an advertised tool set means AGY never reached the bridge (counters only, no probe). */
+/** A successful turn that advertised a tool set yet drew zero bridge requests never reached the bridge (counters only, no probe). */
 export function bridgeUnreachableRecord(input: {
   readonly toolSchemaCount: number
   readonly useToolBridge: boolean
+  readonly turnSucceeded: boolean
   readonly requestDelta: number | undefined
   readonly registeredUrl: string | undefined
   readonly lastRequestAt: number | undefined
   readonly registrationState: AgyMcpRegistrationState | undefined
   readonly at: number
 }): Record<string, unknown> | undefined {
-  if (!input.useToolBridge || input.toolSchemaCount === 0 || input.requestDelta !== 0) return undefined
+  if (!input.turnSucceeded || !input.useToolBridge || input.toolSchemaCount === 0 || input.requestDelta !== 0) return undefined
   return {
     event: 'agy.mcp.bridge-unreachable',
     at: input.at,
@@ -2273,12 +2274,13 @@ export class AgyAdapter extends LlmAdapter {
     // Reachability is judged once per turn from counters the endpoint already
     // keeps: schemas were advertised, the bridge is the transport, and not one
     // request arrived. No probe is issued here.
-    const recordBridgeUnreachable = (): void => {
+    const recordBridgeUnreachable = (turnSucceeded: boolean): void => {
       if (!useToolBridge || toolBridge === undefined) return
       const stats = toolBridge.endpoint?.requestStats?.()
       const unreachable = bridgeUnreachableRecord({
         toolSchemaCount,
         useToolBridge,
+        turnSucceeded,
         requestDelta: bridgeRequestCountAtStart === undefined || stats === undefined
           ? undefined
           : stats.count - bridgeRequestCountAtStart,
@@ -2387,7 +2389,7 @@ export class AgyAdapter extends LlmAdapter {
                 this.sessions.set(sessionKey, telemetry.conversationId, fingerprintAfterTurn(options))
               }
               telemetry.durationMs = Date.now() - telemetry.startedAt
-              recordBridgeUnreachable()
+              recordBridgeUnreachable(true)
               emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.completed'))
               return
             }
@@ -2495,7 +2497,7 @@ export class AgyAdapter extends LlmAdapter {
             this.sessions.set(sessionKey, telemetry.conversationId, fingerprintAfterTurn(options))
           }
           telemetry.durationMs = Date.now() - telemetry.startedAt
-          recordBridgeUnreachable()
+          recordBridgeUnreachable(true)
           emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.completed'))
           return
         }
@@ -2529,7 +2531,7 @@ export class AgyAdapter extends LlmAdapter {
       }
       telemetry.bridgeOutcome = bridgeOutcomeForError(mapped.code, telemetry.bridgeOutcome)
       telemetry.durationMs = Date.now() - telemetry.startedAt
-      recordBridgeUnreachable()
+      recordBridgeUnreachable(false)
       emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.failed', mapped.code))
       throw mapped
     } finally {
