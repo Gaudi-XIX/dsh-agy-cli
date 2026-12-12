@@ -150,6 +150,43 @@ function entryFor(entry: AgyMcpEntry): Record<string, unknown> {
   }
 }
 
+/** Verdict on the on-disk entry for this bridge; `unreadable`/`foreign` are reported, not thrown. */
+export type AgyMcpRegistrationState =
+  | { kind: 'consistent' }
+  | { kind: 'drift'; currentUrl: string | undefined; expectedUrl: string }
+  | { kind: 'missing' }
+  | { kind: 'foreign'; currentUrl: string | undefined }
+  | { kind: 'unreadable'; error: string }
+
+export interface ReadAgyMcpRegistrationOptions {
+  readonly url: string
+  readonly token: string
+  readonly configRoot?: string
+}
+
+/** Compare the registration file with the live endpoint without writing. */
+export async function readAgyMcpRegistration(
+  options: ReadAgyMcpRegistrationOptions,
+): Promise<AgyMcpRegistrationState> {
+  const path = mcpConfigPath(options)
+  let root: Record<string, unknown>
+  try {
+    root = await readConfig(path)
+  } catch (error) {
+    return { kind: 'unreadable', error: error instanceof Error ? error.message : String(error) }
+  }
+  const servers = isRecord(root.mcpServers) ? root.mcpServers : {}
+  const current = servers[AGY_MCP_SERVER_NAME]
+  if (current === undefined) return { kind: 'missing' }
+  const currentUrl = isRecord(current) && typeof current.url === 'string' ? current.url : undefined
+  // A server named dsh that this plugin did not write belongs to the user.
+  if (!isOwnedEntry(current)) return { kind: 'foreign', currentUrl }
+  const headers = isRecord(current) && isRecord(current.headers) ? current.headers : {}
+  const authorization = typeof headers.authorization === 'string' ? headers.authorization : undefined
+  if (currentUrl === options.url && authorization === `Bearer ${options.token}`) return { kind: 'consistent' }
+  return { kind: 'drift', currentUrl, expectedUrl: options.url }
+}
+
 /** Upper bound on rename retries; the AGY writer only holds the file briefly. */
 export const RENAME_MAX_RETRIES = 12
 

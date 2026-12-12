@@ -159,6 +159,11 @@ function isModelDiscoveryLogSource(value: unknown): value is AgyModelDiscoveryLo
     && MODEL_DISCOVERY_LOG_SOURCES.includes(value as AgyModelDiscoveryLogSource)
 }
 
+/** Diagnostic event: the AGY MCP registration was rewritten or refused at mount. */
+export const AGY_MCP_REGISTRATION_EVENT = 'agy.mcp.registration'
+/** Diagnostic event: tool schemas were advertised but the endpoint saw no request. */
+export const AGY_MCP_BRIDGE_UNREACHABLE_EVENT = 'agy.mcp.bridge-unreachable'
+
 export type AgyLogEvent =
   | 'agy.request.started'
   | 'agy.request.completed'
@@ -266,6 +271,9 @@ export interface AgyLogRecord {
   conversationFingerprint?: string
   processDiagnostic?: AgyProcessDiagnostic
   errorCode?: string
+  /** False only when this turn advertised tool schemas and the bridge saw no
+   *  request at all; absent on every normal turn. */
+  bridgeReachable?: boolean
 }
 
 export type AgyLogger = (record: Readonly<AgyLogRecord>) => void
@@ -277,7 +285,7 @@ export type AgyLogger = (record: Readonly<AgyLogRecord>) => void
  */
 export const AGY_DIAGNOSTIC_LOG_PATH = join(tmpdir(), 'dsh-agy-cli-diagnostic.jsonl')
 
-export function appendAgyDiagnosticRecord(record: Readonly<AgyLogRecord>): void {
+export function appendAgyDiagnosticRecord(record: Readonly<AgyLogRecord> | Readonly<Record<string, unknown>>): void {
   try {
     appendFileSync(AGY_DIAGNOSTIC_LOG_PATH, `${JSON.stringify(record)}\n`, 'utf8')
   } catch {
@@ -359,6 +367,7 @@ export interface AgyTelemetry {
   stablePrefixHash: string | undefined
   toolSchemaHash: string | undefined
   processDiagnostic: AgyProcessDiagnostic | undefined
+  bridgeReachable?: boolean
 }
 
 function fingerprint(value: string): string {
@@ -456,6 +465,7 @@ export function buildAgyLogRecord(
       ? {}
       : { durationMs: telemetry.durationMs ?? process?.durationMs ?? 0 }),
     ...(errorCode === undefined ? {} : { errorCode }),
+    ...(telemetry.bridgeReachable === undefined ? {} : { bridgeReachable: telemetry.bridgeReachable }),
   }
   return record
 }

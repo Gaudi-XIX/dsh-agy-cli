@@ -84,6 +84,9 @@ export interface McpEndpoint {
   readonly token: string
   /** Point the endpoint at the DSH session the next AGY turn belongs to. */
   readonly setSession: (sessionId: string) => void
+  /** Requests that arrived since mount, counted before the loopback and Bearer
+   *  gates so "nobody called" is distinguishable from "the caller was refused". */
+  readonly requestStats: () => { readonly count: number; readonly lastAt: number | undefined }
   readonly dispose: () => void
 }
 
@@ -148,7 +151,11 @@ export function mountMcpEndpoint(
     callTool: (sessionHandle, name, args, sessionKeys) => options.callTool(sessionHandle, name, args, sessionKeys),
   })
 
+  let requestCount = 0
+  let lastRequestAt: number | undefined
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    requestCount += 1
+    lastRequestAt = Date.now()
     try {
       if (!isLoopback(req.socket?.remoteAddress)) {
         send(res, 403, 'forbidden', 'text/plain; charset=utf-8')
@@ -209,6 +216,7 @@ export function mountMcpEndpoint(
   return {
     url: typeof port === 'number' && port > 0 ? `http://${host}:${port}${path}` : undefined,
     token,
+    requestStats: () => ({ count: requestCount, lastAt: lastRequestAt }),
     dispose: release,
     setSession: (handle: string) => {
       sessionHandle = handle

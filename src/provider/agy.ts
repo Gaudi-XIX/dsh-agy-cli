@@ -60,6 +60,7 @@ import {
 import { diagnoseAgy, type AgyDiagnosticResult } from '../agy/diagnostics.js'
 import { AgyConcurrencyLimiter, AgyQueueError } from '../agy/limiter.js'
 import {
+  appendAgyDiagnosticRecord,
   buildAgyLogRecord,
   emitAgyLog,
   type AgyBridgeOutcome,
@@ -71,6 +72,8 @@ import {
 } from '../agy/log.js'
 import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from '../agy/errors.js'
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
+import type { AgyMcpRegistrationState } from '../mcp/agy-registration.js'
+import type { McpEndpoint } from '../mcp/endpoint.js'
 import {
   AgyParserError,
   AgyStreamParser,
@@ -237,6 +240,12 @@ export interface DshToolBridgeHandle {
   readonly setSession: (sessionId: string) => void
   /** URL AGY reaches the bridge on; undefined until the bridge is live. */
   readonly url: string | undefined
+  /** Re-read the registration file and repair drift before a spawn. */
+  readonly ensureRegistered?: (() => Promise<void>) | undefined
+  /** Verdict from the bridge's last registration check. */
+  readonly registrationState?: (() => AgyMcpRegistrationState) | undefined
+  /** Live endpoint, read for the per-turn request counters. */
+  readonly endpoint?: McpEndpoint | undefined
 }
 
 interface AttemptOutcome {
@@ -819,6 +828,26 @@ export function mapAgyUsage(raw: Record<string, unknown>): TokenUsage {
     ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
     ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
     ...(reasoning === undefined ? {} : { reasoningTokens: reasoning }),
+  }
+}
+
+/** Zero requests for an advertised tool set means AGY never reached the bridge (counters only, no probe). */
+export function bridgeUnreachableRecord(input: {
+  readonly toolSchemaCount: number
+  readonly useToolBridge: boolean
+  readonly requestDelta: number | undefined
+  readonly registeredUrl: string | undefined
+  readonly lastRequestAt: number | undefined
+  readonly registrationState: AgyMcpRegistrationState | undefined
+  readonly at: number
+}): Record<string, unknown> | undefined {
+  if (!input.useToolBridge || input.toolSchemaCount === 0 || input.requestDelta !== 0) return undefined
+  return {
+    event: 'agy.mcp.bridge-unreachable',
+    at: input.at,
+    registeredUrl: input.registeredUrl,
+    lastRequestAt: input.lastRequestAt,
+    registrationState: input.registrationState,
   }
 }
 
@@ -2062,6 +2091,22 @@ export class AgyAdapter extends LlmAdapter {
       : undefined
     const useToolBridge = toolBridge?.active === true
     if (useToolBridge && sessionKey !== undefined) toolBridge.setSession(sessionKey)
+    if (useToolBridge && toolBridge !== undefined) {
+      // One read per spawn: a registration AGY rewrote between turns is
+      // repaired here, before the process that needs it starts. A failure is a
+      // diagnostic, never a reason to abandon the turn.
+      try {
+        await toolBridge.ensureRegistered?.()
+      } catch (error) {
+        appendAgyDiagnosticRecord({
+          event: 'agy.mcp.registration',
+          at: Date.now(),
+          outcome: 'check-failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    const bridgeRequestCountAtStart = useToolBridge ? toolBridge?.endpoint?.requestStats?.()?.count : undefined
     // A tool the host runs for this session produces no AGY output, so the
     // bridge's activity events pause this turn's idle clock while it runs.
     // Registered under the DSH session id; the bridge emits the event under
@@ -2225,6 +2270,28 @@ export class AgyAdapter extends LlmAdapter {
     }
     emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.started'))
 
+    // Reachability is judged once per turn from counters the endpoint already
+    // keeps: schemas were advertised, the bridge is the transport, and not one
+    // request arrived. No probe is issued here.
+    const recordBridgeUnreachable = (): void => {
+      if (!useToolBridge || toolBridge === undefined) return
+      const stats = toolBridge.endpoint?.requestStats?.()
+      const unreachable = bridgeUnreachableRecord({
+        toolSchemaCount,
+        useToolBridge,
+        requestDelta: bridgeRequestCountAtStart === undefined || stats === undefined
+          ? undefined
+          : stats.count - bridgeRequestCountAtStart,
+        registeredUrl: toolBridge.url,
+        lastRequestAt: stats?.lastAt,
+        registrationState: toolBridge.registrationState?.(),
+        at: Date.now(),
+      })
+      if (unreachable === undefined) return
+      appendAgyDiagnosticRecord(unreachable)
+      telemetry.bridgeReachable = false
+    }
+
     let releaseSession: (() => void) | undefined
     let releaseProcess: (() => void) | undefined
     let preparedPrompts: PreparedAgyPrompts | undefined
@@ -2320,6 +2387,7 @@ export class AgyAdapter extends LlmAdapter {
                 this.sessions.set(sessionKey, telemetry.conversationId, fingerprintAfterTurn(options))
               }
               telemetry.durationMs = Date.now() - telemetry.startedAt
+              recordBridgeUnreachable()
               emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.completed'))
               return
             }
@@ -2427,6 +2495,7 @@ export class AgyAdapter extends LlmAdapter {
             this.sessions.set(sessionKey, telemetry.conversationId, fingerprintAfterTurn(options))
           }
           telemetry.durationMs = Date.now() - telemetry.startedAt
+          recordBridgeUnreachable()
           emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.completed'))
           return
         }
@@ -2460,6 +2529,7 @@ export class AgyAdapter extends LlmAdapter {
       }
       telemetry.bridgeOutcome = bridgeOutcomeForError(mapped.code, telemetry.bridgeOutcome)
       telemetry.durationMs = Date.now() - telemetry.startedAt
+      recordBridgeUnreachable()
       emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.failed', mapped.code))
       throw mapped
     } finally {

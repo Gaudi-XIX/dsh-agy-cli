@@ -26,9 +26,11 @@ export type { DshWebServerLike, McpEndpoint, McpEndpointIdentity }
 import {
   agyConfigRoot,
   agySettingsRoot,
+  readAgyMcpRegistration,
   registerAgyMcpServer,
   unregisterAgyMcpServer,
   AGY_MCP_SERVER_NAME,
+  type AgyMcpRegistrationState,
 } from './agy-registration.js'
 import {
   projectDshTools,
@@ -42,6 +44,7 @@ import {
 import type { McpCallResult, McpTextContent, McpToolDescriptor } from './protocol.js'
 import { dispatchBatchTool, isOutsideCwdAllowed, BATCH_TOOL_DESCRIPTORS } from './batch-tools.js'
 import { filterToolOutput } from './output-filter.js'
+import { appendAgyDiagnosticRecord, AGY_MCP_REGISTRATION_EVENT } from '../agy/log.js'
 
 /** The subset of the DSH tool registry this bridge uses. */
 /**
@@ -154,6 +157,14 @@ export interface DshMcpBridge {
   readonly url: string | undefined
   /** Point the bridge at the DSH session owning the next AGY turn. */
   readonly setSession: (sessionId: string) => void
+  /**
+   * Re-read the registration file and correct drift through the single write
+   * path. Optional so hand-written bridge fakes stay valid; resolves, never
+   * throws — a broken registration must not abort a turn.
+   */
+  readonly ensureRegistered?: () => Promise<void>
+  /** Verdict from the last registration check this bridge performed. */
+  readonly registrationState?: () => AgyMcpRegistrationState
   readonly dispose: () => Promise<void>
 }
 
@@ -268,11 +279,22 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     endpoint.dispose()
     return inactive('host webServer has not reported a listening port')
   }
+  const liveUrl = endpoint.url
+  const registrationOptions = {
+    ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
+    ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+  }
+  // Event name: agy.mcp.registration (constant AGY_MCP_REGISTRATION_EVENT).
+  let registrationState: AgyMcpRegistrationState = { kind: 'consistent' }
+  const recordRegistration = (fields: Record<string, unknown>): void => {
+    appendAgyDiagnosticRecord({ event: AGY_MCP_REGISTRATION_EVENT, at: Date.now(), ...fields })
+  }
 
   try {
     await registerAgyMcpServer(
       {
-        url: endpoint.url,
+        url: liveUrl,
         token: endpoint.token,
         // No tool list travels here on purpose: the allow rule this bridge
         // needs is the server-wide wildcard `mcp(dsh/*)`, so a DSH tool that
@@ -280,12 +302,31 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
         // without rewriting the AGY settings file. The per-turn projection in
         // `listTools` is the scoped one that matters.
       },
-      {
-        ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
-        ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
-        ...(options.logger === undefined ? {} : { logger: options.logger }),
-      },
+      registrationOptions,
     )
+    // The write is not proof of what landed: AGY rewrites this file on its own
+    // schedule, so confirm the entry points back at this endpoint before the
+    // bridge calls itself live. Drift is corrected through the single write
+    // path; a foreign entry is reported and left alone.
+    const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
+    if (observed.kind === 'drift' || observed.kind === 'missing') {
+      await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
+      registrationState = { kind: 'consistent' }
+      recordRegistration({
+        outcome: 'rewritten',
+        previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
+        url: liveUrl,
+      })
+    } else if (observed.kind === 'foreign') {
+      registrationState = observed
+      recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: observed.currentUrl })
+    } else if (observed.kind === 'unreadable') {
+      recordRegistration({ outcome: 'unreadable', message: observed.error })
+      endpoint.dispose()
+      return inactive(`AGY mcp_config.json is unreadable: ${observed.error}`)
+    } else {
+      registrationState = observed
+    }
   } catch (error) {
     endpoint.dispose()
     return inactive(`AGY mcp_config.json update failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -301,8 +342,30 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     },
     endpoint,
     identity,
-    url: endpoint.url,
+    url: liveUrl,
     setSession: handle => endpoint.setSession(handle),
+    ensureRegistered: async () => {
+      try {
+        const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
+        registrationState = observed
+        // Read-only when the file still points here: the per-turn check must
+        // not touch the AGY config on every spawn.
+        if (observed.kind === 'consistent') return
+        if (observed.kind === 'drift' || observed.kind === 'missing') {
+          await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
+          registrationState = { kind: 'consistent' }
+        }
+        recordRegistration({
+          outcome: observed.kind,
+          previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
+          url: liveUrl,
+        })
+      } catch (error) {
+        // A broken config must not abort the turn that is about to spawn AGY.
+        recordRegistration({ outcome: 'check-failed', message: error instanceof Error ? error.message : String(error) })
+      }
+    },
+    registrationState: () => registrationState,
     dispose: async () => {
       if (disposed) return
       disposed = true
