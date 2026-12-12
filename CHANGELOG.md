@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.19.5] - 2026-12-12
+
+### Added
+
+- **插件详情页可直接改配置**（`client/bundle-config.ts`、`client/index.ts`、`client/locales.ts`、`src/provider/config.ts`、`src/index.ts`、`src/web/router.ts`）：宿主渲染包描述，插件用宿主的 configForms 服务注册两个槽位——`plugins.bundle.config`（key `dsh-agy-cli`）与 `plugins.row.config`——表单读写走 `settings/describe` 与 `settings/mutate` 直接回写 profile 的 `cordis.patch.yml` 并即时生效，不再单开一条 HTTP 路由。只有标了 `.volatile()` 的字段会投影进表单（`model`、`modelDiscovery`、`toolPolicy`、`mcpBridge`、`timeoutMs`、`idleTimeoutMs`、`sessionMode`、`maxConcurrent`、`maxOutputBytes`、`promptContentLimitBytes`、`imageInput`），消费端每次读取解一层引用。对应 `1e09d4b`。
+- **详情页控件改用宿主 UI 原语**（`client/bundle-config.ts`、`docs/client-ui-primitives.md`）：下拉框、按钮等改为宿主提供的组件，深色主题下不再出现白底白字。对应 `678f53b`。
+- **额度面板识别「计次型」额度桶**（`src/quota/summary.ts`、`src/web/router.ts`）：AGY 1.5.29 起部分桶只给 `remaining_amount`（整数次数）而不给 `remainingFraction`，旧解析会把整行静默丢弃。现在两种写法都认（`remainingAmount`／`remaining_amount`，负数与非有限值仍视为缺失），只有次数时显示「剩余 N」，不编成 0%；模型行与分桶两条解析路径同改。对应 `f20cdfa`。
+
+### Fixed
+
+- **账号永久不符资格时不再当可重试错误**（`src/agy/errors.ts`、`src/agy/process.ts`、`tests/error-classification.test.mjs`、`tests/observability.test.mjs`）：AGY 打出「Account ineligible …」后关掉语言服务并退出，我们的 stdin 写入随即报 EOF——旧分类把它当成与瞬时抖动同形的 `AGY_INPUT_FAILED`，DSH 于是对着一个永远不会恢复的账号反复重试。现在按日志行与 403 正文的五个拼写识别（`eligibility`、`EOF` 两个裸词刻意不收），在模型容量之后、限流之前判定，抛 `AGY_AUTH_FAILED` 并带上命中的原文行；该码不进可重试集合。对应 `434acd0`。
+- **MCP 注册漂移自愈，桥接不通时留痕**（`src/mcp/agy-registration.ts`、`src/mcp/bridge.ts`、`src/mcp/endpoint.ts`、`src/provider/agy.ts`、`src/agy/log.ts`、`tests/mcp-registration-drift.test.mjs`）：启动时比对 `mcp_config.json` 里本桥 entry 与期望 URL，缺失或漂移就重写并记 `agy.mcp.registration` 诊断事件；某一轮广告了工具 schema 却一条请求都没到桥，则记 `agy.mcp.bridge-unreachable`、`bridgeReachable=false`，不再静默。对应 `54ee59a`。
+- **暂存图读取加词法拒绝**（`src/agy/hook-gate.ts`、`tests/hook-gate.test.mjs`）：门禁只放行「含 `dsh-agy-image-` ＋形如绝对路径」的字符串，`..` 穿越、`\\?\` 与 UNC 前缀、ADS 冒号、尾点与尾空格、`file://`、控制字符都能绕过字面判断。现在按 Windows 归一化后的语义拒绝这些形态；`view_file` 读本轮暂存图仍是唯一例外，其余照旧 fail-closed。对应 `f20cdfa`。
+- **图片超出本轮预算改转存缓存，不再整轮失败**：这条行为已写进 0.19.4 条目，但当时提交占位（「对应提交待 ship 阶段生成」），实际随本版发出。对应 `6d15f92`。
+
+### Docs
+
+- README 的代理段落与实现对齐，对应 `a2410fe`。
+- `package.json` description 与 `ABOUT.txt` 统一为同一句中文，与 README 开头一致，对应 `678f53b`。
+
+本版验证：`npm run verify` 全绿——`tsc --noEmit` 无错、`node --test` 717 项全通过（0 失败，48 s）、`npm pack --dry-run` 123 文件 / 368.3 kB。
+
 ## [0.19.4] - 2026-12-10
 
 ### Changed

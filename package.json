@@ -1,6 +1,6 @@
 {
   "name": "dsh-agy-cli",
-  "version": "0.19.4",
+  "version": "0.19.5",
   "private": false,
   "publishConfig": {
     "access": "public"

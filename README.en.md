@@ -64,7 +64,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 ---
 
-## Capabilities (through 0.19.4)
+## Capabilities (through 0.19.5)
 
 1. **Timeout termination (optional wall clock + idle backstop + tree-kill escalation)** (`src/agy/process.ts`): `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin EOF + a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination. The idle clock pauses while the host runs a tool and re-arms on the full budget afterwards.
 2. **Local no-login quota sniffer (`npm run quota`)** (`src/quota/`, `scripts/check-quota.mjs`): Reads ports from local CLI logs and `csrf_token` from the running `language_server` process to query local ConnectRPC quota endpoints.
@@ -80,6 +80,8 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 12. **Per-turn usage only** (`src/provider/agy.ts`, `src/agy/log.ts`): both usage paths now read only `step_update.usage`. When a stream carries usage solely on the `result` event, no usage event is emitted at all — missing means unknown, never zero — while the cumulative figure still goes to `cumulativeUsage` telemetry. This stops the host from charging the whole conversation's cumulative usage as a single turn (28x inflation was measured in the upstream implementation).
 13. **Quota panel follows the Windows system proxy and classifies failures** (`src/web/quota-proxy.ts`, `src/web/quota-failure.ts`, `src/web/router.ts`): proxy resolution is `HTTPS_PROXY` / `https_proxy` → Windows WinINET (`ProxyEnable` / `ProxyServer`, 30s cache; `DSH_AGY_SYSTEM_PROXY_DISABLE=1` opts out). Failures are classified into `unauthorized`, `forbidden`, `timeout`, `proxy-connect`, `dns`, `proxy-unreachable`, `upstream`, and `network`, with a classified reason in the status endpoint instead of one generic error.
 14. **MCP registration root matches what AGY actually reads** (`src/mcp/agy-registration.ts`): `agy mcp list` reads only `~/.gemini/config/mcp_config.json` and `agy agents` scans only `~/.gemini/config/agents`, so the registration root now defaults to that real path; `settings.json` falls back to `agySettingsRoot()` (`~/.gemini/antigravity-cli/settings.json`) instead of landing beside the MCP config. No more reliance on coincidental symlinks.
+15. **Provider settings right on the plugin detail page** (`client/bundle-config.ts`, `src/provider/config.ts`): the host renders the package description and the plugin registers `plugins.bundle.config` (key `dsh-agy-cli`) and `plugins.row.config` through the host configForms service; the form reads and writes the profile patch via `settings/describe` / `settings/mutate` and applies live. Only fields marked `.volatile()` are projected, and the controls are host primitives, so the dark theme no longer shows white-on-white.
+16. **Quota panel understands count-metered buckets** (`src/quota/summary.ts`, `src/web/router.ts`): since AGY 1.5.29 some buckets report only `remaining_amount` (an integer count) and no fraction, which used to drop the whole row silently. Both `remainingAmount` and `remaining_amount` are accepted now, and a count-only bucket renders as “N left” instead of a fabricated 0%.
 
 ---
 

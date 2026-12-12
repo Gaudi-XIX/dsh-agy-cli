@@ -64,7 +64,7 @@
 
 ---
 
-## 能力清单（0.19.4）
+## 能力清单（0.19.5）
 
 1. **超时终止（墙钟可选 + 空闲兜底 + 树杀优雅终止）**：`src/agy/process.ts` 的墙钟 `timeoutMs` 默认不挂，省略或取 `0` 表示不设上限；空闲预算 `idleTimeoutMs` 默认 `1_800_000`（30 分钟无输出），每收到一行输出即重新计时，取 `0` 关闭；命中后先关闭 stdin 并发送终止信号，等待 `WATCHDOG_GRACEFUL_MS = 3_000`（3 秒）后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`），根治 `agy` 假死与孤儿进程残留。宿主代跑工具期间空闲计时暂停，工具返回后整份重计。
 2. **本地免登录配额统计（`npm run quota`）**：`src/quota/`（`discovery.ts`、`summary.ts`）配合 `scripts/check-quota.mjs` 实现无浏览器查额，自动扫描日志端口与进程 `csrf_token` 并通过本地 ConnectRPC 读取各模型剩余配额与重置倒计时。
@@ -80,6 +80,8 @@
 12. **本轮用量只认分次用量，会话累计不再冒充**（`src/provider/agy.ts`、`src/agy/log.ts`）：此前只有 `result` 事件带 usage 的流会把整段会话累计当本轮用量上报，宿主按轮累加后用量随轮次线性放大。现在两条取值链（打印路径与常驻路径）只认 `step_update.usage`，没有分次用量就不发 usage 事件（缺失＝未知，不发 0）；`result.usage` 改名 `cumulativeUsageRaw`，只进 `cumulativeUsage` 遥测，不再影响本轮计费口径。
 13. **额度面板走 Windows 系统代理并按原因报错**（`src/web/quota-proxy.ts`、`src/web/quota-failure.ts`）：解析顺序为 `HTTPS_PROXY`／`https_proxy` 环境变量 → WinINET 系统代理（`ProxyEnable`／`ProxyServer`，支持 `host:port` 与 `http=host:port;https=…` 两种写法）；失败拆成 `unauthorized`／`forbidden`／`timeout`／`proxy-connect`／`dns`／`proxy-unreachable`／`upstream`／`network` 八类，状态接口按类返回原因，不再只报一句笼统错误。
 14. **MCP 注册根改为 AGY 真实读取的共享配置目录**（`src/mcp/agy-registration.ts`）：`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`、`agy agents` 只扫 `~/.gemini/config/agents`，注册根默认改为该真实路径，agent 模板目录由 `agyConfigRoot()` 派生；`settings.json` 回落到 `agySettingsRoot()`（`~/.gemini/antigravity-cli/settings.json`），不再写进 MCP 配置目录旁边，换机器不再依赖符号链接。
+15. **插件详情页直接改配置**（`client/bundle-config.ts`、`src/provider/config.ts`）：宿主渲染包描述，插件用宿主 configForms 服务注册 `plugins.bundle.config`（key `dsh-agy-cli`）与 `plugins.row.config` 两个槽位，表单经 `settings/describe`／`settings/mutate` 回写 profile 的 `cordis.patch.yml` 并即时生效；只投影标了 `.volatile()` 的字段，控件用宿主原语，深色主题下不会出现白底白字。
+16. **额度面板认「剩余次数」型额度桶**（`src/quota/summary.ts`、`src/web/router.ts`）：AGY 1.5.29 起部分桶只给 `remaining_amount`（整数次数）不给百分比，旧解析会让整行静默消失。现在 `remainingAmount`／`remaining_amount` 两种写法都认，没有百分比时显示「剩余 N」，不编成 0%。
 
 ---
 
