@@ -73,7 +73,6 @@ import {
 import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from '../agy/errors.js'
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
 import type { AgyMcpRegistrationState } from '../mcp/agy-registration.js'
-import type { McpEndpoint } from '../mcp/endpoint.js'
 import {
   AgyParserError,
   AgyStreamParser,
@@ -244,8 +243,8 @@ export interface DshToolBridgeHandle {
   readonly ensureRegistered?: (() => Promise<void>) | undefined
   /** Verdict from the bridge's last registration check. */
   readonly registrationState?: (() => AgyMcpRegistrationState) | undefined
-  /** Live endpoint, read for the per-turn request counters. */
-  readonly endpoint?: McpEndpoint | undefined
+  /** Per-turn request counters, read without handing the endpoint to the provider. */
+  readonly requestStats?: (() => { readonly count: number; readonly lastAt: number | undefined }) | undefined
 }
 
 interface AttemptOutcome {
@@ -2107,7 +2106,7 @@ export class AgyAdapter extends LlmAdapter {
         })
       }
     }
-    const bridgeRequestCountAtStart = useToolBridge ? toolBridge?.endpoint?.requestStats?.()?.count : undefined
+    const bridgeRequestCountAtStart = useToolBridge ? toolBridge?.requestStats?.()?.count : undefined
     // A tool the host runs for this session produces no AGY output, so the
     // bridge's activity events pause this turn's idle clock while it runs.
     // Registered under the DSH session id; the bridge emits the event under
@@ -2276,7 +2275,7 @@ export class AgyAdapter extends LlmAdapter {
     // request arrived. No probe is issued here.
     const recordBridgeUnreachable = (turnSucceeded: boolean): void => {
       if (!useToolBridge || toolBridge === undefined) return
-      const stats = toolBridge.endpoint?.requestStats?.()
+      const stats = toolBridge.requestStats?.()
       const unreachable = bridgeUnreachableRecord({
         toolSchemaCount,
         useToolBridge,

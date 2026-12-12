@@ -32,7 +32,9 @@ const { Button, Input, SegmentedControl } = require('@deepseek-ai/dsh-client-ui-
 
 ## 2. 138 个 alias token 的提取与核对方法
 
-全量来源：宿主包 `@deepseek-ai/dsh-client-ui-theme` 的 `src/styles/*.css`，共 **138 个** `--dsw-alias-*`（另有 `--dsw-static-*` 等底层色阶，不直接对外承诺）。
+全量来源：宿主包 `@deepseek-ai/dsh-client-ui-theme` 的 `src/styles/*.css`，共 **138 个** `--dsw-alias-*`（另有 `--dsw-static-*` 等底层色阶，不直接对外承诺）。本机实测载体是安装态 `D:/DSH/resources/app.asar`（与该 `src/styles/*.css` 同源，读数同为 138）。
+
+复核输出件：`docs/evidence/alias-token-count-20261212.md`（2026-12-12 21:39:07 实测，源 `D:/DSH/resources/app.asar`，含 138 条去重清单、五个 token 的命中读数与复算命令）。
 
 静态核对（写代码前）：
 
@@ -58,6 +60,8 @@ getComputedStyle(document.body).getPropertyValue('--dsw-alias-bg-layer-1')
 | `--dsw-alias-bg-hover` | 没有 | 同上，靠 fallback 兜着 |
 | `--dsw-alias-label-on-brand` | 没有 | 走 fallback `#fff`，深色下与近白底同色 |
 | `--dsw-alias-label-error` | 没有（宿主 CSS 自己也引用了它，但没定义） | 走 fallback `#b91c1c`，深色底上偏暗 |
+
+五个 token 在宿主定义集中的精确命中数（各 0）与旧源 `132` 的口径说明见 `docs/evidence/alias-token-count-20261212.md`：`132` 来自 `design-platform*.css` 旧源，是历史读数，不与当前 `138` 混用。
 
 替换用的真 token（深浅两套都有定义）：`--dsw-alias-bg-layer-1`（卡片/输入底）、`--dsw-alias-button-primary-fill` + `--dsw-alias-label-primary-foreground`（primary 按钮一对）、`--dsw-alias-state-error-primary`（浅 red-600 / 深 red-400）。
 

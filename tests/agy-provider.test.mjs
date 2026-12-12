@@ -206,13 +206,7 @@ test('a spawn failure does not flag the tool bridge as unreachable', async () =>
     setSession() {},
     url: bridgeUrl,
     registrationState: () => ({ kind: 'consistent' }),
-    endpoint: {
-      url: bridgeUrl,
-      token: 'tok',
-      requestStats: () => ({ count: 0, lastAt: undefined }),
-      setSession() {},
-      dispose() {},
-    },
+    requestStats: () => ({ count: 0, lastAt: undefined }),
   }
   const adapter = new AgyAdapter({
     model: 'gemini-test',

@@ -158,6 +158,11 @@ export interface DshMcpBridge {
   /** Point the bridge at the DSH session owning the next AGY turn. */
   readonly setSession: (sessionId: string) => void
   /**
+   * Per-turn request counters. The provider reads only this instead of holding
+   * the endpoint, whose token and dispose capability it has no use for.
+   */
+  readonly requestStats?: () => { readonly count: number; readonly lastAt: number | undefined }
+  /**
    * Re-read the registration file and correct drift through the single write
    * path. Optional so hand-written bridge fakes stay valid; resolves, never
    * throws — a broken registration must not abort a turn.
@@ -336,6 +341,7 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     identity,
     url: liveUrl,
     setSession: handle => endpoint.setSession(handle),
+    requestStats: () => endpoint.requestStats(),
     ensureRegistered: async () => {
       try {
         const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
