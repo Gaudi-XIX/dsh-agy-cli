@@ -47,6 +47,7 @@ import { getAgentPreset, type AgentPresetId } from '../agent-presets.js'
 import {
   AGY_HOOK_GATE_FAILED,
   AgyHookGateError,
+  MCP_TOOL_NAME_PREFIX,
   prepareHookGateSandboxSync,
   preflightHookGate,
   verifyHooksJsonParse,
@@ -453,7 +454,7 @@ interface AgyMcpToolStep {
   readonly arguments: unknown
 }
 
-/** Read the MCP tool identity out of an AGY `call_mcp_tool` step. */
+/** Read the MCP tool identity out of an AGY bridged tool step. */
 function mcpToolStepOf(event: AgyJsonEvent): AgyMcpToolStep | undefined {
   if (event.event !== 'step_update') return undefined
   const step = (event as { step_update?: Record<string, unknown> }).step_update
@@ -461,15 +462,29 @@ function mcpToolStepOf(event: AgyJsonEvent): AgyMcpToolStep | undefined {
   const info = step.tool_info
   if (typeof info !== 'object' || info === null) return undefined
   const record = info as Record<string, unknown>
-  if (record.name !== 'call_mcp_tool') return undefined
+  // Which field carries the injected name is not pinned by the upstream docs, so
+  // both are read and the first non-empty one wins.
+  const declared = typeof record.name === 'string' && record.name.length > 0
+    ? record.name
+    : (typeof step.tool_name === 'string' ? step.tool_name : undefined)
+  if (declared === undefined) return undefined
   const parameters = record.parameters
-  if (typeof parameters !== 'object' || parameters === null) return undefined
-  const args = parameters as Record<string, unknown>
-  // AGY nests the real call under `Arguments`; the server is our own bridge.
-  const toolName = typeof args.ToolName === 'string' ? args.ToolName : undefined
-  if (toolName === undefined || toolName.length === 0) return undefined
+  const args = (typeof parameters === 'object' && parameters !== null ? parameters : {}) as Record<string, unknown>
   const stepIndex = typeof step.step_index === 'number' ? step.step_index : -1
-  return { stepIndex, toolName, arguments: args.Arguments ?? {} }
+  if (declared === 'call_mcp_tool') {
+    // AGY <= 1.5.19 wrapped every bridge call in one entrypoint and nested the
+    // real name under `ToolName`. Kept so an older event stream still reads; the
+    // cleanup is gated on a captured 1.5.28 stream.
+    const wrapped = typeof args.ToolName === 'string' ? args.ToolName : undefined
+    if (wrapped === undefined || wrapped.length === 0) return undefined
+    return { stepIndex, toolName: wrapped, arguments: args.Arguments ?? {} }
+  }
+  if (!declared.startsWith(MCP_TOOL_NAME_PREFIX)) return undefined
+  // 1.5.28 injects each tool as `mcp_<server>_<tool>`: the name is the identity
+  // and the step's own parameters are the call arguments.
+  const toolName = declared.slice(MCP_TOOL_NAME_PREFIX.length)
+  if (toolName.length === 0) return undefined
+  return { stepIndex, toolName, arguments: args }
 }
 
 /**
@@ -587,9 +602,9 @@ function dshOwnedToolEventError(
   },
   mcpToolsEnabled = false,
 ): LlmError | undefined {
-  // Under the MCP bridge AGY is *supposed* to emit tool events: every
-  // call_mcp_tool step is a DSH tool call travelling over the bridge, so the
-  // internal-tool rejection only applies to the prompt-contract path.
+  // Under the MCP bridge AGY is *supposed* to emit tool events: every bridged
+  // MCP step is a DSH tool call travelling over the bridge, so the internal-tool
+  // rejection only applies to the prompt-contract path.
   if (mcpToolsEnabled && mcpToolStepOf(event) !== undefined) return undefined
   if (toolProtocol === undefined || !isToolEvent(event)) return undefined
   if (

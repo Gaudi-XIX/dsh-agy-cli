@@ -6,6 +6,7 @@ import { dshHome } from '../dsh-home.js'
 
 export const AGY_HOOK_GATE_FAILED = 'AGY_HOOK_GATE_FAILED'
 export const AGY_MCP_SERVER_NAME = 'dsh'
+export const MCP_TOOL_NAME_PREFIX = `mcp_${AGY_MCP_SERVER_NAME}_`
 
 export interface AgyHookGateSandbox {
   readonly sandboxDir: string
@@ -51,7 +52,7 @@ import { join, dirname } from 'node:path'
 import { EOL } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
-const SERVER_NAME = ${JSON.stringify(AGY_MCP_SERVER_NAME)}
+const MCP_TOOL_PREFIX = ${JSON.stringify(MCP_TOOL_NAME_PREFIX)}
 // Deny/allow audit trail next to the gate script; best-effort only, a logging
 // failure must never flip the gate's decision.
 const LOG_PATH = join(dirname(fileURLToPath(import.meta.url)), 'tool-gate.log')
@@ -132,8 +133,7 @@ try {
   })
   const payload = JSON.parse(raw)
   const toolName = payload?.toolCall?.name
-  const serverName = payload?.toolCall?.args?.ServerName
-  if (toolName === 'call_mcp_tool' && serverName === SERVER_NAME) {
+  if (typeof toolName === 'string' && toolName.startsWith(MCP_TOOL_PREFIX) && toolName.length > MCP_TOOL_PREFIX.length) {
     respond({ decision: 'allow' })
     process.exit(0)
   }
@@ -143,7 +143,7 @@ try {
   }
   respond({
     decision: 'deny',
-    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (call_mcp_tool with ServerName "' + SERVER_NAME + '") instead of "' + String(toolName ?? 'unknown') + '". The only built-in exception is view_file on a staged DSH image path (marked ' + STAGED_IMAGE_MARKER + ').',
+    reason: 'AGY built-in tools are disabled in this session. Use the DSH MCP server tools (tool names starting with "' + MCP_TOOL_PREFIX + '") instead of "' + String(toolName ?? 'unknown') + '". The only built-in exception is view_file on a staged DSH image path (marked ' + STAGED_IMAGE_MARKER + ').',
   })
   try {
     appendFileSync(LOG_PATH, JSON.stringify({ at: new Date().toISOString(), decision: 'deny', tool: String(toolName ?? 'unknown') }) + EOL)
@@ -164,10 +164,10 @@ image directory (marked dsh-agy-image-) is allowed, so an image attached to the
 turn can be inspected. There is no shell, no file editing, no browser and no
 subagent access here.
 
-All real work happens through the tools of the DSH MCP server
-(call_mcp_tool with ServerName "dsh"), which run inside DSH's own permission
-approval and sandbox layer. Do not retry built-in tools; call the matching
-DSH MCP tool instead.
+All real work happens through the tools of the DSH MCP server, which AGY
+exposes as first-class tools whose names start with mcp_dsh_. Those tools run
+inside DSH's own permission approval and sandbox layer. Do not retry built-in
+tools; call the matching DSH MCP tool instead.
 `
 
 function hooksJsonSource(sandboxDir: string): string {
@@ -312,7 +312,7 @@ export async function preflightHookGate(sandbox: AgyHookGateSandbox): Promise<Pr
     })),
     allow: runGateProbe(sandbox, JSON.stringify({
       hookEventName: 'PreToolUse',
-      toolCall: { id: 'probe-allow', name: 'call_mcp_tool', args: { ServerName: AGY_MCP_SERVER_NAME, ToolName: 'probe', Arguments: {} } },
+      toolCall: { id: 'probe-allow', name: MCP_TOOL_NAME_PREFIX + 'glob', args: {} },
     })),
     // The staged-image view_file exception, both directions: a staged path is
     // allowed, the same tool naming an ordinary absolute path is not.

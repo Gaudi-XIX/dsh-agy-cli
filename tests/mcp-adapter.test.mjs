@@ -70,6 +70,39 @@ const MCP_CALL_DONE = JSON.stringify({
   },
 })
 
+// AGY 1.5.28 injects each bridged tool as `mcp_<server>_<tool>` and drops the
+// `call_mcp_tool` wrapper. The DONE event names the tool only on the step, so the
+// fixture covers both fields the reader accepts.
+const MCP_INJECTED_ACTIVE = JSON.stringify({
+  event: 'step_update',
+  step_update: {
+    conversation_id: 'conv-mcp-1',
+    step_index: 11,
+    state: 'ACTIVE',
+    step_type: 'tool',
+    tool_name: 'mcp_dsh_glob',
+    tool_info: {
+      name: 'mcp_dsh_glob',
+      parameters: { pattern: '**/*.md' },
+    },
+  },
+})
+
+const MCP_INJECTED_DONE = JSON.stringify({
+  event: 'step_update',
+  step_update: {
+    conversation_id: 'conv-mcp-1',
+    step_index: 11,
+    state: 'DONE',
+    step_type: 'tool',
+    tool_name: 'mcp_dsh_glob',
+    duration_seconds: 0.2,
+    tool_info: {
+      parameters: { pattern: '**/*.md' },
+    },
+  },
+})
+
 const NARRATION = JSON.stringify({
   event: 'step_update',
   step_update: {
@@ -212,6 +245,38 @@ test('bridge mode records each MCP step as a reasoning line, not a replayable to
   assert.equal(text, 'Reading the file now. Done.')
 
   // The bridge ran the call, so the turn finishes as an ordinary stop.
+  const finish = chunks.find(chunk => chunk.type === 'finish')
+  assert.deepEqual(finish.reason, { kind: 'stop' })
+})
+
+test('bridge mode recognises the injected mcp_dsh_<tool> step shape', async () => {
+  const { handle } = liveBridge()
+  const adapter = new AgyAdapter(
+    { enabled: true, toolPolicy: 'dsh-owned', model: 'gemini-3.8-flash' },
+    adapterOptions(scriptedRunner([INIT, MCP_INJECTED_ACTIVE, MCP_INJECTED_DONE, RESULT]), {
+      resolveToolBridge: () => handle,
+    }),
+  )
+
+  const chunks = []
+  for await (const chunk of adapter.stream({
+    provider: 'agy',
+    model: 'gemini-3.8-flash',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'find the docs' }] }],
+    sessionId: 'session-1',
+    tools: [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }],
+  })) chunks.push(chunk)
+
+  const calls = chunks.filter(chunk => chunk.type === 'block-end' && chunk.block?.type === 'tool-call')
+  assert.equal(calls.length, 0, 'no tool-call block may reach the host')
+  assert.equal(chunks.some(chunk => chunk.type === 'tool-call-delta'), false)
+
+  const reasoning = chunks.find(chunk => chunk.type === 'block-end' && chunk.block?.type === 'reasoning')
+  assert.ok(reasoning, 'the bridged step is recorded as a reasoning annotation')
+  assert.match(reasoning.block.text, /^\[agy 过程流\]\n\n/)
+  assert.match(reasoning.block.text, /🛠️ \[glob\] 查找: `\*\*\/\*\.md`\n\n/)
+  assert.match(reasoning.block.text, /〔共 1 步〕\n$/)
+
   const finish = chunks.find(chunk => chunk.type === 'finish')
   assert.deepEqual(finish.reason, { kind: 'stop' })
 })

@@ -40,15 +40,19 @@ test('hook gate sandbox writes the five assets with the quoted .cmd wrapper', as
     assert.match(cmd, /"[^"]+" "%~dp0tool-gate\.mjs"/)
 
     const gate = await readFile(sandbox.gateScriptPath, 'utf8')
-    assert.match(gate, /call_mcp_tool/)
+    assert.match(gate, /const MCP_TOOL_PREFIX = "mcp_dsh_"/)
     assert.match(gate, /decision/)
+    // Negative guard: the retired 1.5.19 wrapper name must not survive in the gate.
+    assert.equal(gate.includes('call_mcp_tool'), false)
 
     const skills = JSON.parse(await readFile(sandbox.skillsJsonPath, 'utf8'))
     assert.deepEqual(skills, { entries: [] })
 
     const agentsMd = await readFile(sandbox.agentsMdPath, 'utf8')
-    assert.match(agentsMd, /call_mcp_tool/)
+    assert.match(agentsMd, /mcp_dsh_/)
     assert.ok(agentsMd.includes('DSH MCP server'))
+    // Negative guard: the bridge notice must not point at a name 1.5.28 no longer exposes.
+    assert.equal(agentsMd.includes('call_mcp_tool'), false)
 
     // Idempotent: re-preparing leaves all assets untouched (same mtime size is
     // not enough — compare against a marker written between the two calls).
@@ -244,6 +248,35 @@ test('legal staged paths stay allowed under the lexical list', { skip: process.p
     for (const candidate of allowed) {
       assert.equal(decide('view_file', { AbsolutePath: candidate }), 'allow', candidate)
     }
+  } finally {
+    await rmSandbox(parent)
+  }
+})
+
+// AGY 1.5.28 injects every bridged MCP tool as a first-class `mcp_<server>_<tool>`
+// name and the payload carries no server field any more. The gate therefore keys
+// off the name prefix alone; these are the shapes that decision must separate.
+test('gate allows the injected mcp_dsh_ tool names and denies the near-miss shapes', { skip: process.platform !== 'win32' && 'win32-only real .cmd chain' }, async () => {
+  const { parent, sandbox } = await makeSandbox('mcp-tool-names-ws')
+  try {
+    const decide = (name, args = {}) => JSON.parse(spawnSync('cmd.exe', ['/c', '"' + sandbox.gateCmdPath + '"'], {
+      cwd: sandbox.sandboxDir,
+      input: JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name, args } }),
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      shell: false,
+    }).stdout).decision
+
+    assert.equal(decide('mcp_dsh_glob', { pattern: '**/*.md' }), 'allow')
+    assert.equal(decide('mcp_dsh_ops_bash', { command: 'echo x' }), 'allow')
+    assert.equal(decide('run_command', { CommandLine: 'echo x' }), 'deny')
+    assert.equal(decide('view_file', { AbsolutePath: 'C:' + String.fromCharCode(92) + 'Windows' + String.fromCharCode(92) + 'system.ini' }), 'deny')
+    // The exempted server field's negative guards: a bare prefix and a name that
+    // only looks like this bridge (`mcp_dshfoo_`) are not this server's tools.
+    assert.equal(decide('mcp_dsh_'), 'deny')
+    assert.equal(decide('mcp_dshfoo_read'), 'deny')
+    // The 1.5.19 wrapper entrypoint is gone from 1.5.28; it must not ride along.
+    assert.equal(decide('call_mcp_tool', { ServerName: 'dsh', ToolName: 'read', Arguments: {} }), 'deny')
   } finally {
     await rmSandbox(parent)
   }

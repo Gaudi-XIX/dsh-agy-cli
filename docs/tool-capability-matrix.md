@@ -24,7 +24,7 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 ## dsh-owned 隔离机制（默认 Agent + hook 门禁）
 
-`dsh-owned` 不再传 `--agent dsh-agy-mcp-executor`（AGY ≥ 1.5.17 起自定义 Agent 按 4 倍配额计费）。隔离改由「PreToolUse hook 门禁沙箱」重建：adapter 在 `<DSH_HOME>/agy-cli/sandbox-v1/` 写入 `.agents/hooks.json`（PreToolUse `*` matcher → `tool-gate.cmd`/`tool-gate.mjs`）、桥接说明 `AGENTS.md` 与空的 `.agents/skills.json`，并把 AGY 进程 cwd 指到该沙箱。gate 脚本 deny-by-default：仅 `call_mcp_tool` 且 `args.ServerName === 'dsh'` 放行，其余 AGY 内置工具（shell、文件、浏览器、subagent 等）一律拒绝；gate 异常以非零退出 fail closed，应用层 preflight（hooks.json 可解析 + 合成探针）兜住 AGY 对坏 hooks.json fail-open 的缺口。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime。image-view 实验路径保留自有 `--agent dsh-agy-image-view` 模板，不在门禁范围内。
+`dsh-owned` 不再传 `--agent dsh-agy-mcp-executor`（AGY ≥ 1.5.17 起自定义 Agent 按 4 倍配额计费）。隔离改由「PreToolUse hook 门禁沙箱」重建：adapter 在 `<DSH_HOME>/agy-cli/sandbox-v1/` 写入 `.agents/hooks.json`（PreToolUse `*` matcher → `tool-gate.cmd`/`tool-gate.mjs`）、桥接说明 `AGENTS.md` 与空的 `.agents/skills.json`，并把 AGY 进程 cwd 指到该沙箱。gate 脚本 deny-by-default：仅工具名以 `mcp_dsh_` 前缀开头的 DSH MCP 工具放行（AGY 1.5.28 起 MCP 工具按 `mcp_<server>_<tool>` 逐个注入成一等工具，server 绑定已编进工具名，调用参数里不再有 server 字段），其余 AGY 内置工具（shell、文件、浏览器、subagent 等）一律拒绝；gate 异常以非零退出 fail closed，应用层 preflight（hooks.json 可解析 + 合成探针）兜住 AGY 对坏 hooks.json fail-open 的缺口。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime。image-view 实验路径保留自有 `--agent dsh-agy-image-view` 模板，不在门禁范围内。
 
 ## dsh-owned 会话回查契约（session id 形态规范化）
 
