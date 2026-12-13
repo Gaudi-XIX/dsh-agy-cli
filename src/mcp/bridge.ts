@@ -132,6 +132,12 @@ export interface DshMcpBridgeOptions {
    * `mcp_config.json` — it never decides where `settings.json` lives.
    */
   readonly agySettingsRoot?: string | undefined
+  /**
+   * Injected for tests; defaults to doing nothing. `ensureRegistered` awaits it
+   * between the read verdict and the repair write — the window where an
+   * external writer can turn the entry foreign.
+   */
+  readonly beforeRegistrationWrite?: (() => Promise<void>) | undefined
   readonly logger?: (message: string) => void
   /**
    * `onToolActivity`: activity signal around host tool execution: 'start' right before the host
@@ -350,14 +356,23 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
         // not touch the AGY config on every spawn.
         if (observed.kind === 'consistent') return
         if (observed.kind === 'drift' || observed.kind === 'missing') {
-          await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
-          registrationState = { kind: 'consistent' }
+          await options.beforeRegistrationWrite?.()
+          const written = await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
+          if (written) {
+            registrationState = { kind: 'consistent' }
+            recordRegistration({
+              outcome: observed.kind,
+              previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
+              url: liveUrl,
+            })
+          } else {
+            // The entry changed between our read and this write: leave it alone.
+            registrationState = { kind: 'foreign', currentUrl: undefined }
+            recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: undefined })
+          }
+          return
         }
-        recordRegistration({
-          outcome: observed.kind,
-          previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
-          url: liveUrl,
-        })
+        recordRegistration({ outcome: observed.kind, url: liveUrl })
       } catch (error) {
         // A broken config must not abort the turn that is about to spawn AGY.
         recordRegistration({ outcome: 'check-failed', message: error instanceof Error ? error.message : String(error) })

@@ -69,7 +69,7 @@ async function postRoute(webServer, path, token, body) {
   return status
 }
 
-async function startBridge(root) {
+async function startBridge(root, extra = {}) {
   const webServer = fakeWebServer()
   const bridge = await startDshMcpBridge({
     webServer,
@@ -77,6 +77,7 @@ async function startBridge(root) {
     serverVersion: SERVER_VERSION,
     agyConfigRoot: root,
     agySettingsRoot: root,
+    ...extra,
   })
   return { webServer, bridge }
 }
@@ -191,6 +192,17 @@ test('bridge per-turn check: drifted registration is rewritten and leaves a diag
   }
 })
 
+test('toctou: drift read, write refused', () => toctouRefusedWrite(async root => {
+  await registerAgyMcpServer({ url: 'http://127.0.0.1:49999/stale', token: 'stale-token' }, {
+    configRoot: root,
+    settingsRoot: root,
+  })
+}, 'drift'))
+
+test('toctou: missing read, write refused', () => toctouRefusedWrite(async root => {
+  await writeFile(configPath(root), JSON.stringify({ mcpServers: {} }), 'utf8')
+}, 'missing'))
+
 test('mount leaves a foreign dsh entry untouched and records it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agy-mcp-mount-foreign-'))
   try {
@@ -300,6 +312,42 @@ test('unreachable recorded: schemas advertised with zero requests produce one di
   // No counter window (endpoint unavailable) means no verdict.
   assert.equal(bridgeUnreachableRecord({ ...input, requestDelta: undefined }), undefined)
 })
+
+/**
+ * Drive the write window both toctou cases share: the hook plays the external
+ * writer, replacing the entry after the read verdict and before the repair write.
+ */
+async function toctouRefusedWrite(prepare, expectedKind) {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-toctou-'))
+  const foreign = { type: 'http', url: 'http://example.test/foreign' }
+  let writes = 0
+  const { bridge } = await startBridge(root, {
+    beforeRegistrationWrite: async () => {
+      writes += 1
+      await writeFile(configPath(root), JSON.stringify({
+        mcpServers: { [AGY_MCP_SERVER_NAME]: foreign },
+      }), 'utf8')
+    },
+  })
+  try {
+    await prepare(root)
+    const verdict = await readAgyMcpRegistration({ url: bridge.url, token: bridge.endpoint.token, configRoot: root })
+    assert.equal(verdict.kind, expectedKind, 'the pre-write read verdict is the case under test')
+    const offset = await diagnosticLineCount()
+    await bridge.ensureRegistered()
+    assert.equal(writes, 1, 'the write window is opened exactly once')
+    assert.deepEqual(bridge.registrationState(), { kind: 'foreign', currentUrl: undefined })
+    const onDisk = JSON.parse(await readFile(configPath(root), 'utf8'))
+    assert.deepEqual(onDisk.mcpServers[AGY_MCP_SERVER_NAME], foreign, 'the foreign entry is preserved verbatim')
+    const appended = await diagnosticsAfter(offset)
+    assert.equal(appended.at(-1).event, AGY_MCP_REGISTRATION_EVENT)
+    assert.equal(appended.at(-1).outcome, 'foreign-entry')
+    assert.equal(appended.at(-1).url, bridge.url)
+  } finally {
+    await bridge.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+}
 
 async function diagnosticLineCount() {
   const text = await readFile(AGY_DIAGNOSTIC_LOG_PATH, 'utf8').catch(() => '')
