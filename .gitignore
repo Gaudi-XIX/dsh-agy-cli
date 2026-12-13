@@ -1,5 +1,7 @@
 node_modules/
 lib/
+# probes/lib 是探针判据源码（tests/probe-dom-metrics.test.mjs 直接 import），不是构建产物；上面未锚定的 lib/ 会连带吞掉它
+!probes/lib/
 dist/
 coverage/
 *.log
