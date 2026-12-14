@@ -48,11 +48,6 @@ export interface AgyMcpEntry {
   readonly toolNames?: readonly string[]
 }
 
-export interface AgyMcpConfigFile {
-  readonly path: string
-  readonly root: Record<string, unknown>
-}
-
 export interface AgyMcpRegistrationOptions {
   /** Overrides the AGY MCP-config root; tests pass a temporary directory. */
   readonly configRoot?: string
