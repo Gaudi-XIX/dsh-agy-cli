@@ -1,14 +1,15 @@
+import {
+  AGY_DIAGNOSTIC_LOG_PATH,
+  AGY_MCP_BRIDGE_UNREACHABLE_EVENT,
+  AGY_MCP_REGISTRATION_EVENT,
+} from './helpers/diagnostic-log-path.mjs'
+
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import {
-  AGY_DIAGNOSTIC_LOG_PATH,
-  AGY_MCP_BRIDGE_UNREACHABLE_EVENT,
-  AGY_MCP_REGISTRATION_EVENT,
-} from '../lib/agy/log.js'
 import {
   AGY_MCP_SERVER_NAME,
   isOwnedEntry,

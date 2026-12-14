@@ -282,8 +282,9 @@ export type AgyLogger = (record: Readonly<AgyLogRecord>) => void
  * Temporary test-observability sink. The caller must pass an already
  * sanitized record; this file is intentionally outside the DSH session store
  * because that store currently drops Error.cause and nested diagnostics.
+ * Tests override AGY_DIAGNOSTIC_LOG_PATH so each test process gets its own file.
  */
-export const AGY_DIAGNOSTIC_LOG_PATH = join(tmpdir(), 'dsh-agy-cli-diagnostic.jsonl')
+export const AGY_DIAGNOSTIC_LOG_PATH = process.env.AGY_DIAGNOSTIC_LOG_PATH ?? join(tmpdir(), 'dsh-agy-cli-diagnostic.jsonl')
 
 export function appendAgyDiagnosticRecord(record: Readonly<AgyLogRecord> | Readonly<Record<string, unknown>>): void {
   try {

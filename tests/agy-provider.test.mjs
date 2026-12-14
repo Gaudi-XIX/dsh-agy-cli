@@ -1,3 +1,8 @@
+import {
+  AGY_DIAGNOSTIC_LOG_PATH,
+  AGY_MCP_BRIDGE_UNREACHABLE_EVENT,
+} from './helpers/diagnostic-log-path.mjs'
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -12,7 +17,6 @@ import { AgyProcessError, buildAgyArgs } from '../lib/agy/process.js'
 import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
 import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
-import { AGY_DIAGNOSTIC_LOG_PATH, AGY_MCP_BRIDGE_UNREACHABLE_EVENT } from '../lib/agy/log.js'
 import { AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 
 // History-image turns write the bridge cache under DSH_HOME. Without a
