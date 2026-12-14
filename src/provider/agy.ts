@@ -757,11 +757,13 @@ function historyFingerprintOf(messages: readonly RequestMessage[], system: strin
  * Width, in UTF-16 code units, of the head and of the tail kept from every
  * tool-result text when building the prune projection. The host pruner replaces
  * the middle of an oversized result and keeps its two ends, so a projection
- * built from those ends is equal before and after that rewrite. 256 is a quarter
- * of the smallest retained tail the host documents, which leaves room for that
- * budget to move: a larger host budget still keeps our ends inside the retained
- * parts, a smaller one makes the comparison fail and the turn bootstrap (the
- * behaviour without this evidence) — never the other way round.
+ * built from those ends is equal before and after that rewrite. The host's asar
+ * documentation, section 'Setting the size limits', lists a default `tailChars`
+ * of 1024 (the trailing Unicode code points it retains); 256 is a quarter of
+ * that default, which leaves room for the budget to move: a larger host budget
+ * still keeps our ends inside the retained parts, a smaller one makes the
+ * comparison fail and the turn bootstrap (the behaviour without this evidence) —
+ * never the other way round.
  */
 const PRUNE_PROBE_CHARS = 256
 
@@ -777,8 +779,12 @@ function combinedToolText(message: RequestMessage): string {
 /**
  * One message as the prune projection sees it: a tool result keeps its text head
  * and tail, every non-text block and its whole skeleton, and loses the middle —
- * the part the host replaces. Short texts are kept whole because the host never
- * prunes them.
+ * the part the host replaces. Every text block of such a result is merged into
+ * one text block at content[0], and its non-text blocks follow in their own
+ * relative order, so the interleaving of text and non-text blocks is not part
+ * of the projection: the caller and the host keep that order, this projection
+ * does not witness it. Short texts are kept whole because the host never prunes
+ * them.
  */
 function probeMessage(message: RequestMessage): RequestMessage {
   if (message.role !== 'tool') return message
