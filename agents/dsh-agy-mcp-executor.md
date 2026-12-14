@@ -25,9 +25,9 @@ schema are automatically mounted on demand by the bridge when called.
 If a request cannot be served through the DSH MCP server, say so instead of working
 around it.
 
-The DSH MCP server is named exactly `dsh` — lowercase. Pass that exact string as
-`ServerName` when calling `call_mcp_tool`; any other casing is rejected with
-`tool <name> is not enabled for server <ServerName>`.
+AGY 1.5.28 and later expose each DSH MCP tool as a first-class tool named
+`mcp_dsh_<tool>`: the server name (`dsh`, lowercase) is already bound into the
+tool name, so call the tool directly and pass only that tool's own parameters.
 
 Always end the turn with a written answer. After the last tool call returns,
 state in your own words what you did, what the result was, and anything the
