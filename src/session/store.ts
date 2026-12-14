@@ -17,6 +17,18 @@ export interface SessionRecord {
   readonly messageCount?: number
   /** Digests of the last min(TAIL_ANCHOR_MESSAGES, messages.length) messages. */
   readonly tailHashes?: readonly string[]
+  /**
+   * Digest of the same window with every tool-result text reduced to a head and
+   * a tail probe: `sha256(serialize(system + probed messages))` (first 16 hex),
+   * plus the merged text length of those results in UTF-16 code units. The host
+   * prunes an oversized tool result in place — it keeps the head and the tail,
+   * swaps the middle, and leaves the tool call, the errors and the metadata
+   * untouched — so this projection is equal before and after that rewrite while
+   * `chainHash` is not. Both fields are optional: a record written before them
+   * carries no evidence and falls back to bootstrapping.
+   */
+  readonly pruneProjectionHash?: string
+  readonly toolResultTextLength?: number
   /** The previous turn was cancelled by the user; its output is incomplete. */
   readonly cancelled?: boolean
 }
@@ -27,6 +39,10 @@ export interface SessionFingerprint {
   readonly messageCount: number
   /** Digests of the last min(TAIL_ANCHOR_MESSAGES, messages.length) messages. */
   readonly tailHashes?: readonly string[]
+  /** Projection over the same window that survives an in-place tool-result prune. */
+  readonly pruneProjectionHash?: string
+  /** Merged UTF-16 code-unit length of the tool-result texts in that window. */
+  readonly toolResultTextLength?: number
 }
 
 export interface SessionStore {
@@ -57,7 +73,7 @@ export class InMemorySessionStore implements SessionStore {
       sessionId,
       conversationId,
       updatedAt: Date.now(),
-      ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }) }),
+      ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }), ...(fingerprint.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: fingerprint.pruneProjectionHash }), ...(fingerprint.toolResultTextLength === undefined ? {} : { toolResultTextLength: fingerprint.toolResultTextLength }) }),
     }
     this.records.set(sessionId, record)
     return { ...record }
@@ -67,13 +83,13 @@ export class InMemorySessionStore implements SessionStore {
     const existing = this.records.get(sessionId)
     if (existing === undefined) return false
     const effective = fingerprint ?? (existing.chainHash !== undefined && existing.messageCount !== undefined
-      ? { chainHash: existing.chainHash, messageCount: existing.messageCount, ...(existing.tailHashes === undefined ? {} : { tailHashes: existing.tailHashes }) }
+      ? { chainHash: existing.chainHash, messageCount: existing.messageCount, ...(existing.tailHashes === undefined ? {} : { tailHashes: existing.tailHashes }), ...(existing.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: existing.pruneProjectionHash }), ...(existing.toolResultTextLength === undefined ? {} : { toolResultTextLength: existing.toolResultTextLength }) }
       : undefined)
     const record: SessionRecord = {
       sessionId,
       conversationId: existing.conversationId,
       updatedAt: Date.now(),
-      ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }) }),
+      ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }), ...(effective.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: effective.pruneProjectionHash }), ...(effective.toolResultTextLength === undefined ? {} : { toolResultTextLength: effective.toolResultTextLength }) }),
       cancelled: true,
     }
     this.records.set(sessionId, record)

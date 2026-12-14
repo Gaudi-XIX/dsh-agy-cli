@@ -753,6 +753,82 @@ function historyFingerprintOf(messages: readonly RequestMessage[], system: strin
   return createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16)
 }
 
+/**
+ * Width, in UTF-16 code units, of the head and of the tail kept from every
+ * tool-result text when building the prune projection. The host pruner replaces
+ * the middle of an oversized result and keeps its two ends, so a projection
+ * built from those ends is equal before and after that rewrite. 256 is a quarter
+ * of the smallest retained tail the host documents, which leaves room for that
+ * budget to move: a larger host budget still keeps our ends inside the retained
+ * parts, a smaller one makes the comparison fail and the turn bootstrap (the
+ * behaviour without this evidence) — never the other way round.
+ */
+const PRUNE_PROBE_CHARS = 256
+
+/** Marks the seam between the kept head and tail; never appears in host text. */
+const PRUNE_PROBE_SEPARATOR = '\u0000'
+
+/** Every text block of a tool result, joined in order; other roles have none. */
+function combinedToolText(message: RequestMessage): string {
+  if (message.role !== 'tool') return ''
+  return message.content.map(block => block.type === 'text' ? block.text : '').join('')
+}
+
+/**
+ * One message as the prune projection sees it: a tool result keeps its text head
+ * and tail, every non-text block and its whole skeleton, and loses the middle —
+ * the part the host replaces. Short texts are kept whole because the host never
+ * prunes them.
+ */
+function probeMessage(message: RequestMessage): RequestMessage {
+  if (message.role !== 'tool') return message
+  const text = combinedToolText(message)
+  if (text.length <= PRUNE_PROBE_CHARS * 2) return message
+  const head = text.slice(0, PRUNE_PROBE_CHARS)
+  const tail = text.slice(text.length - PRUNE_PROBE_CHARS)
+  return {
+    ...message,
+    content: [
+      { type: 'text', text: `${head}${PRUNE_PROBE_SEPARATOR}${tail}` },
+      ...message.content.filter(block => block.type !== 'text'),
+    ],
+  }
+}
+
+/** Digest of the prune projection over one history window. */
+function pruneProjectionOf(messages: readonly RequestMessage[], system: string | undefined): string {
+  const serialized = serializeAgyPrompt({
+    ...(messages.length === 0
+      ? { messages: [{ role: 'user', content: [{ type: 'text', text: ' ' }] }] as unknown as RequestMessage[] }
+      : { messages: messages.map(probeMessage) }),
+    ...(system === undefined ? {} : { system }),
+  })
+  return createHash('sha256').update(serialized, 'utf8').digest('hex').slice(0, 16)
+}
+
+/** Merged UTF-16 code-unit length of every tool-result text in the window. */
+function toolResultTextLengthOf(messages: readonly RequestMessage[]): number {
+  let total = 0
+  for (const message of messages) total += combinedToolText(message).length
+  return total
+}
+
+/**
+ * True when a fingerprint mismatch is the host's in-place tool-result prune and
+ * the binding is therefore still valid: the message count did not drop, the
+ * skeleton and the probe ends are unchanged (the projection), and the tool text
+ * strictly shrank. The strict shrink is what separates a prune from an edit that
+ * rewrites the middle at the same length, which the projection cannot see.
+ */
+function pruneShapeExplains(record: SessionRecord, messages: readonly RequestMessage[], system: string | undefined): boolean {
+  if (record.messageCount === undefined) return false
+  if (record.pruneProjectionHash === undefined || record.toolResultTextLength === undefined) return false
+  if (messages.length < record.messageCount) return false
+  const window = messages.slice(0, record.messageCount)
+  if (pruneProjectionOf(window, system) !== record.pruneProjectionHash) return false
+  return toolResultTextLengthOf(window) < record.toolResultTextLength
+}
+
 const TAIL_ANCHOR_MESSAGES = 3
 
 /** Digest of one message alone; the tail anchor ignores any system-prompt drift. */
@@ -801,6 +877,8 @@ function fingerprintAfterTurn(options: GenerateOptions): SessionFingerprint {
     chainHash: historyFingerprintOf(options.messages, options.system),
     messageCount: options.messages.length,
     tailHashes: tailAnchorOf(options.messages),
+    pruneProjectionHash: pruneProjectionOf(options.messages, options.system),
+    toolResultTextLength: toolResultTextLengthOf(options.messages),
   }
 }
 
@@ -2181,6 +2259,13 @@ export class AgyAdapter extends LlmAdapter {
             && tailAnchorMatches(existingRecord.tailHashes, options.messages)
           ) {
             fingerprintMismatch = false
+          } else if (pruneShapeExplains(existingRecord, options.messages, options.system)) {
+            // The host rewrote oversized tool-result text in place: the message
+            // count did not drop, the skeleton and the kept text ends are
+            // unchanged, and only the text shrank. The AGY conversation is still
+            // the one this history was built on, so the binding stays — dropping
+            // it would replay the whole history on every prune.
+            fingerprintMismatch = false
           } else {
             // The AGY conversation was built on a history that no longer exists
             // (edited, compacted, truncated). It is unusable in both shapes — a
@@ -2539,6 +2624,8 @@ export class AgyAdapter extends LlmAdapter {
                 chainHash: existingRecord.chainHash,
                 messageCount: existingRecord.messageCount,
                 ...(existingRecord.tailHashes === undefined ? {} : { tailHashes: existingRecord.tailHashes }),
+                ...(existingRecord.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: existingRecord.pruneProjectionHash }),
+                ...(existingRecord.toolResultTextLength === undefined ? {} : { toolResultTextLength: existingRecord.toolResultTextLength }),
               }
             : undefined,
         )

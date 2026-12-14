@@ -31,6 +31,8 @@ interface PersistedRecord {
   readonly chainHash?: string
   readonly messageCount?: number
   readonly tailHashes?: readonly string[]
+  readonly pruneProjectionHash?: string
+  readonly toolResultTextLength?: number
   readonly cancelled?: boolean
 }
 
@@ -88,6 +90,10 @@ function parsePersisted(text: string): Map<string, SessionRecord> {
             messageCount: entry.messageCount,
             ...(Array.isArray(entry.tailHashes) && entry.tailHashes.every(x => typeof x === 'string')
               ? { tailHashes: entry.tailHashes }
+              : {}),
+            ...(typeof entry.pruneProjectionHash === 'string' ? { pruneProjectionHash: entry.pruneProjectionHash } : {}),
+            ...(typeof entry.toolResultTextLength === 'number' && Number.isFinite(entry.toolResultTextLength)
+              ? { toolResultTextLength: entry.toolResultTextLength }
               : {}),
           }
         : {}),
@@ -180,7 +186,7 @@ export class FileSessionStore implements SessionStore {
       sessionId,
       conversationId,
       updatedAt: this.now(),
-      ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }) }),
+      ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }), ...(fingerprint.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: fingerprint.pruneProjectionHash }), ...(fingerprint.toolResultTextLength === undefined ? {} : { toolResultTextLength: fingerprint.toolResultTextLength }) }),
     }
     records.set(sessionId, record)
     if (records.size > this.maxRecords) {
@@ -199,13 +205,13 @@ export class FileSessionStore implements SessionStore {
     const existing = records.get(sessionId)
     if (existing === undefined) return false
     const effective = fingerprint ?? (existing.chainHash !== undefined && existing.messageCount !== undefined
-      ? { chainHash: existing.chainHash, messageCount: existing.messageCount, ...(existing.tailHashes === undefined ? {} : { tailHashes: existing.tailHashes }) }
+      ? { chainHash: existing.chainHash, messageCount: existing.messageCount, ...(existing.tailHashes === undefined ? {} : { tailHashes: existing.tailHashes }), ...(existing.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: existing.pruneProjectionHash }), ...(existing.toolResultTextLength === undefined ? {} : { toolResultTextLength: existing.toolResultTextLength }) }
       : undefined)
     records.set(sessionId, {
       sessionId,
       conversationId: existing.conversationId,
       updatedAt: this.now(),
-      ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }) }),
+      ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }), ...(effective.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: effective.pruneProjectionHash }), ...(effective.toolResultTextLength === undefined ? {} : { toolResultTextLength: effective.toolResultTextLength }) }),
       cancelled: true,
     })
     this.dirty = true
