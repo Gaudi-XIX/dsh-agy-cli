@@ -37,7 +37,7 @@ import {
   validateToolArguments,
   NEVER_PROJECTED_TOOLS,
   DISCOVER_TOOLS_DESCRIPTOR,
-  isBaseDshTool,
+  isProjectableBaseTool,
   type DshToolRegistryLike,
   type ToolProjectionResult,
 } from './tool-projection.js'
@@ -692,7 +692,7 @@ async function executeDshTool(
       tools: matched.map(t => ({
         name: t.name,
         description: t.description,
-        mounted: isBaseDshTool(t.name) || mountedSet.has(t.name),
+        mounted: isProjectableBaseTool(t.name) || mountedSet.has(t.name),
       })),
     }
 

@@ -9,7 +9,7 @@ import {
   MCP_PROTOCOL_VERSION,
   negotiateProtocolVersion,
 } from '../lib/mcp/protocol.js'
-import { projectDshTools, validateToolArguments } from '../lib/mcp/tool-projection.js'
+import { BOT_PLANE_TOOLS, projectDshTools, validateToolArguments } from '../lib/mcp/tool-projection.js'
 import { mountMcpEndpoint } from '../lib/mcp/endpoint.js'
 import {
   AGY_MCP_SERVER_NAME,
@@ -736,6 +736,136 @@ test('tool projection preserves both ops tools and raw fallback tools, keeping s
     'read_slices',
     'write',
   ])
+})
+
+test('tool projection in adaptiveBaseOnly mode projects the DS Bot identity plane', () => {
+  const projection = projectDshTools({
+    schemas: () => [
+      { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
+      { name: 'list_bots', description: 'lb', parameters: { type: 'object' } },
+      { name: 'delegate_work', description: 'dw', parameters: { type: 'object' } },
+      { name: 'note_bot', description: 'nb', parameters: { type: 'object' } },
+      { name: 'bot_remember', description: 'br', parameters: { type: 'object' } },
+      { name: 'read_browser', description: 'rb', parameters: { type: 'object' } },
+      { name: 'request_secret', description: 'rs', parameters: { type: 'object' } },
+      { name: 'schedule_script', description: 'ss', parameters: { type: 'object' } },
+    ],
+  }, { adaptiveBaseOnly: true })
+  const names = projection.tools.map(tool => tool.name)
+  for (const name of ['list_bots', 'delegate_work', 'note_bot', 'bot_remember']) {
+    assert.ok(names.includes(name), `${name} is part of the Bot identity plane`)
+  }
+})
+
+test('heavy integration tools stay in the discover drawer under adaptiveBaseOnly', () => {
+  const projection = projectDshTools({
+    schemas: () => [
+      { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
+      { name: 'read_browser', description: 'rb', parameters: { type: 'object' } },
+      { name: 'request_secret', description: 'rs', parameters: { type: 'object' } },
+      { name: 'schedule_script', description: 'ss', parameters: { type: 'object' } },
+    ],
+  }, { adaptiveBaseOnly: true })
+  const names = projection.tools.map(tool => tool.name)
+  for (const name of ['read_browser', 'request_secret', 'schedule_script']) {
+    assert.ok(projection.excluded.includes(name), `${name} stays excluded`)
+    assert.ok(!names.includes(name), `${name} must not be projected`)
+  }
+})
+
+test('bot-plane tools stay behind an explicit allowlist', () => {
+  const projection = projectDshTools({
+    schemas: () => [
+      { name: 'read', description: 'r', parameters: { type: 'object' } },
+      { name: 'list_bots', description: 'lb', parameters: { type: 'object' } },
+    ],
+  }, { adaptiveBaseOnly: true, allowlist: ['read'] })
+  assert.deepEqual(projection.tools.map(tool => tool.name), ['read'])
+  assert.ok(projection.excluded.includes('list_bots'))
+})
+
+test('BOT_PLANE_TOOLS pins the full 36-name identity plane', () => {
+  assert.equal(BOT_PLANE_TOOLS.size, 36)
+  assert.deepEqual([...BOT_PLANE_TOOLS].sort(), [
+    'answer_work',
+    'ask_back',
+    'ask_user',
+    'attach_capability',
+    'bot_forget',
+    'bot_recall',
+    'bot_remember',
+    'cancel_work',
+    'create_bot',
+    'create_group',
+    'delegate_work',
+    'delete_capability',
+    'delete_group',
+    'detach_capability',
+    'drop_pack',
+    'group_goal',
+    'group_relay',
+    'group_schedule_create',
+    'group_task',
+    'group_todo',
+    'list_bot_models',
+    'list_bots',
+    'list_capabilities',
+    'note_bot',
+    'open_canvas',
+    'open_reader',
+    'post_to_group',
+    'prepare_ds_bot_issue',
+    'read_group_chat',
+    'read_own_chat',
+    'save_capability',
+    'show_view',
+    'stop_bot',
+    'update_bot',
+    'update_group',
+    'use_pack',
+  ])
+})
+
+test('dsh_discover_tools reports bot-plane tools as mounted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-botplane-'))
+  try {
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      adaptiveBaseOnly: true,
+      tools: {
+        schemas: () => [
+          { name: 'pwsh', description: 'Terminal execution', parameters: { type: 'object' } },
+          { name: 'list_bots', description: 'List the team roster', parameters: { type: 'object' } },
+        ],
+        async execute(exec) {
+          return batchOf(exec, { isError: false, value: 'ok' })
+        },
+      },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+
+    const path = new URL(bridge.url).pathname
+    const listed = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/list', params: {},
+    }))
+    const names = JSON.parse(listed.body).result.tools.map(tool => tool.name)
+    assert.ok(names.includes('list_bots'), 'a bot-plane tool is projected without mounting')
+
+    const call = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_discover_tools', arguments: { query: 'list_bots' } },
+    }))
+    const result = JSON.parse(call.body).result
+    assert.equal(result.isError, false)
+    const payload = JSON.parse(result.content[0].text)
+    assert.equal(payload.tools.find(tool => tool.name === 'list_bots').mounted, true)
+
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('the bridge supports dsh_discover_tools and on-demand tool mounting', async () => {
