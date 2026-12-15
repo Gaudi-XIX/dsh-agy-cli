@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 
 import { dshHome } from '../dsh-home.js'
+import { admitPruneEvidence } from './prune-evidence.js'
 import type { SessionFingerprint, SessionRecord, SessionStore } from './store.js'
 
 /**
@@ -91,10 +92,7 @@ function parsePersisted(text: string): Map<string, SessionRecord> {
             ...(Array.isArray(entry.tailHashes) && entry.tailHashes.every(x => typeof x === 'string')
               ? { tailHashes: entry.tailHashes }
               : {}),
-            ...(typeof entry.pruneProjectionHash === 'string' ? { pruneProjectionHash: entry.pruneProjectionHash } : {}),
-            ...(typeof entry.toolResultTextLength === 'number' && Number.isFinite(entry.toolResultTextLength)
-              ? { toolResultTextLength: entry.toolResultTextLength }
-              : {}),
+            ...(admitPruneEvidence({ pruneProjectionHash: entry.pruneProjectionHash, toolResultTextLength: entry.toolResultTextLength }) ?? {}),
           }
         : {}),
       ...(entry.cancelled === true ? { cancelled: true } : {}),

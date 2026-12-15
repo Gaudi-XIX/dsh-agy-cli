@@ -40,6 +40,9 @@ const PRUNE_FIXTURES = [
   { head: 2600, tail: 300, marker: '\n<<middle removed by the host>>\n' },
 ]
 
+// A host prune that keeps fewer than the adapter's 256-code-unit probe ends:
+// the whole short text enters the projection instead of a head/tail probe.
+const SMALL_KEEP_FIXTURE = { head: 100, tail: 100, marker: '[... trimmed ...]' }
 function longToolText(seed) {
   const chunk = `${seed}:0123456789abcdefghijklmnopqrstuvwxyz;`
   return chunk.repeat(Math.ceil(6000 / chunk.length)).slice(0, 6000)
@@ -60,6 +63,16 @@ function toolMessage(text, callId = 'call-1') {
   return { role: 'tool', toolCallId: callId, content: [{ type: 'text', text }] }
 }
 
+function toolImageMessage(text, callId = 'call-1') {
+  return {
+    role: 'tool',
+    toolCallId: callId,
+    content: [
+      { type: 'text', text },
+      { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } },
+    ],
+  }
+}
 function history(toolText) {
   return [
     { role: 'user', content: [{ type: 'text', text: 'first question' }] },
@@ -258,3 +271,56 @@ test('Case6 FileSessionStore round-trips the prune projection evidence and drops
     rmSync(dir, { recursive: true, force: true })
   }
 })
+test('Case7 bootstraps when the host kept less than the probe width', async () => {
+  const fixture = SMALL_KEEP_FIXTURE
+  const { adapter, captured } = captureAdapter()
+  const sessionId = 'session-prune-short-keep'
+  const toolText = longToolText('zeta')
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: history(toolText) })) {}
+
+  const shortText = pruned(toolText, fixture)
+  assert.ok(shortText.length < 512, 'the host kept less than the probe width')
+
+  const secondMessages = appended(history(shortText))
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: secondMessages })) {}
+
+  assert.equal(captured[1].conversation, undefined, 'a sub-probe prune cannot match the stored projection')
+  assert.match(captured[1].prompt, /first question/, 'the turn replays the full history')
+})
+
+test('Case8 bootstraps when a pruned tool result lost a non-text block', async () => {
+  const fixture = PRUNE_FIXTURES[0]
+  const { adapter, captured } = captureAdapter()
+  const sessionId = 'session-prune-lost-image'
+  const toolText = longToolText('eta')
+  const firstHistory = [
+    { role: 'user', content: [{ type: 'text', text: 'first question' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'first answer' }] },
+    toolImageMessage(toolText),
+    { role: 'user', content: [{ type: 'text', text: 'second question' }] },
+  ]
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: firstHistory })) {}
+
+  const secondMessages = appended(history(pruned(toolText, fixture)))
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: secondMessages })) {}
+
+  assert.equal(captured[1].conversation, undefined, 'a lost non-text block breaks the projection match')
+  assert.match(captured[1].prompt, /first question/, 'the turn replays the full history')
+})
+
+test('Case9 bootstraps when a rewritten non-tool message rides along a prune', async () => {
+  const fixture = PRUNE_FIXTURES[0]
+  const { adapter, captured } = captureAdapter()
+  const sessionId = 'session-prune-edited-assistant'
+  const toolText = longToolText('theta')
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: history(toolText) })) {}
+
+  const prunedHistory = history(pruned(toolText, fixture))
+  prunedHistory[1] = { role: 'assistant', content: [{ type: 'text', text: 'first answer (edited)' }] }
+  const secondMessages = appended(prunedHistory)
+  for await (const _chunk of adapter.stream({ ...request, sessionId, messages: secondMessages })) {}
+
+  assert.equal(captured[1].conversation, undefined, 'a rewritten non-tool message enters the projection')
+  assert.match(captured[1].prompt, /first question/, 'the turn replays the full history')
+})
+
