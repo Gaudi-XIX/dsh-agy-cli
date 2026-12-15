@@ -9,7 +9,7 @@ import {
   MCP_PROTOCOL_VERSION,
   negotiateProtocolVersion,
 } from '../lib/mcp/protocol.js'
-import { BOT_PLANE_TOOLS, projectDshTools, validateToolArguments } from '../lib/mcp/tool-projection.js'
+import { projectDshTools, validateToolArguments } from '../lib/mcp/tool-projection.js'
 import { mountMcpEndpoint } from '../lib/mcp/endpoint.js'
 import {
   AGY_MCP_SERVER_NAME,
@@ -738,108 +738,43 @@ test('tool projection preserves both ops tools and raw fallback tools, keeping s
   ])
 })
 
-test('tool projection in adaptiveBaseOnly mode projects the DS Bot identity plane', () => {
+test('a registry tool outside the base set stays in the discover drawer', () => {
   const projection = projectDshTools({
     schemas: () => [
       { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
-      { name: 'list_bots', description: 'lb', parameters: { type: 'object' } },
-      { name: 'delegate_work', description: 'dw', parameters: { type: 'object' } },
-      { name: 'note_bot', description: 'nb', parameters: { type: 'object' } },
-      { name: 'bot_remember', description: 'br', parameters: { type: 'object' } },
-      { name: 'read_browser', description: 'rb', parameters: { type: 'object' } },
-      { name: 'request_secret', description: 'rs', parameters: { type: 'object' } },
-      { name: 'schedule_script', description: 'ss', parameters: { type: 'object' } },
+      { name: 'team_alpha_tool', description: 'alpha', parameters: { type: 'object' } },
     ],
   }, { adaptiveBaseOnly: true })
   const names = projection.tools.map(tool => tool.name)
-  for (const name of ['list_bots', 'delegate_work', 'note_bot', 'bot_remember']) {
-    assert.ok(names.includes(name), `${name} is part of the Bot identity plane`)
-  }
-})
+  assert.ok(projection.excluded.includes('team_alpha_tool'), 'an out-of-set tool is not projected')
+  assert.ok(!names.includes('team_alpha_tool'), 'an out-of-set tool never reaches tools/list')
 
-test('heavy integration tools stay in the discover drawer under adaptiveBaseOnly', () => {
-  const projection = projectDshTools({
-    schemas: () => [
-      { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
-      { name: 'read_browser', description: 'rb', parameters: { type: 'object' } },
-      { name: 'request_secret', description: 'rs', parameters: { type: 'object' } },
-      { name: 'schedule_script', description: 'ss', parameters: { type: 'object' } },
-    ],
-  }, { adaptiveBaseOnly: true })
-  const names = projection.tools.map(tool => tool.name)
-  for (const name of ['read_browser', 'request_secret', 'schedule_script']) {
-    assert.ok(projection.excluded.includes(name), `${name} stays excluded`)
-    assert.ok(!names.includes(name), `${name} must not be projected`)
-  }
-})
-
-test('bot-plane tools stay behind an explicit allowlist', () => {
-  const projection = projectDshTools({
+  const allowlisted = projectDshTools({
     schemas: () => [
       { name: 'read', description: 'r', parameters: { type: 'object' } },
-      { name: 'list_bots', description: 'lb', parameters: { type: 'object' } },
+      { name: 'team_alpha_tool', description: 'alpha', parameters: { type: 'object' } },
     ],
   }, { adaptiveBaseOnly: true, allowlist: ['read'] })
-  assert.deepEqual(projection.tools.map(tool => tool.name), ['read'])
-  assert.ok(projection.excluded.includes('list_bots'))
+  assert.deepEqual(allowlisted.tools.map(tool => tool.name), ['read'], 'the allowlist still wins')
+  assert.ok(allowlisted.excluded.includes('team_alpha_tool'))
 })
 
-test('BOT_PLANE_TOOLS pins the full 36-name identity plane', () => {
-  assert.equal(BOT_PLANE_TOOLS.size, 36)
-  assert.deepEqual([...BOT_PLANE_TOOLS].sort(), [
-    'answer_work',
-    'ask_back',
-    'ask_user',
-    'attach_capability',
-    'bot_forget',
-    'bot_recall',
-    'bot_remember',
-    'cancel_work',
-    'create_bot',
-    'create_group',
-    'delegate_work',
-    'delete_capability',
-    'delete_group',
-    'detach_capability',
-    'drop_pack',
-    'group_goal',
-    'group_relay',
-    'group_schedule_create',
-    'group_task',
-    'group_todo',
-    'list_bot_models',
-    'list_bots',
-    'list_capabilities',
-    'note_bot',
-    'open_canvas',
-    'open_reader',
-    'post_to_group',
-    'prepare_ds_bot_issue',
-    'read_group_chat',
-    'read_own_chat',
-    'save_capability',
-    'show_view',
-    'stop_bot',
-    'update_bot',
-    'update_group',
-    'use_pack',
-  ])
-})
-
-test('dsh_discover_tools reports bot-plane tools as mounted', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-botplane-'))
+test('a keyword search mounts an out-of-set tool and it is callable in the same session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-outofset-'))
   try {
     const webServer = fakeWebServer()
+    const executions = []
     const bridge = await startDshMcpBridge({
       webServer,
       adaptiveBaseOnly: true,
       tools: {
         schemas: () => [
           { name: 'pwsh', description: 'Terminal execution', parameters: { type: 'object' } },
-          { name: 'list_bots', description: 'List the team roster', parameters: { type: 'object' } },
+          { name: 'team_alpha_tool', description: 'Team alpha capability', parameters: { type: 'object' } },
         ],
         async execute(exec) {
-          return batchOf(exec, { isError: false, value: 'ok' })
+          executions.push(exec)
+          return batchOf(exec, { isError: false, value: 'ran' })
         },
       },
       serverVersion: '1.0.0',
@@ -848,19 +783,70 @@ test('dsh_discover_tools reports bot-plane tools as mounted', async () => {
     })
 
     const path = new URL(bridge.url).pathname
-    const listed = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
-      jsonrpc: '2.0', id: 1, method: 'tools/list', params: {},
+    const request = (id, method, params) => postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id, method, params,
     }))
-    const names = JSON.parse(listed.body).result.tools.map(tool => tool.name)
-    assert.ok(names.includes('list_bots'), 'a bot-plane tool is projected without mounting')
 
-    const call = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
-      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_discover_tools', arguments: { query: 'list_bots' } },
-    }))
-    const result = JSON.parse(call.body).result
-    assert.equal(result.isError, false)
-    const payload = JSON.parse(result.content[0].text)
-    assert.equal(payload.tools.find(tool => tool.name === 'list_bots').mounted, true)
+    const listed = JSON.parse((await request(1, 'tools/list', {})).body).result
+    assert.ok(!listed.tools.some(tool => tool.name === 'team_alpha_tool'), 'not shown before a search')
+
+    const found = JSON.parse((await request(2, 'tools/call', {
+      name: 'dsh_discover_tools', arguments: { query: 'team alpha' },
+    })).body).result
+    const searchPayload = JSON.parse(found.content[0].text)
+    const alpha = searchPayload.tools.find(tool => tool.name === 'team_alpha_tool')
+    assert.equal(alpha.mounted, false, 'found by keyword but not mounted yet')
+
+    const mounted = JSON.parse((await request(3, 'tools/call', {
+      name: 'dsh_discover_tools', arguments: { query: 'team alpha', mount: ['team_alpha_tool'] },
+    })).body).result
+    assert.deepEqual(JSON.parse(mounted.content[0].text).newlyMounted, ['team_alpha_tool'])
+
+    const relisted = JSON.parse((await request(4, 'tools/list', {})).body).result
+    assert.ok(relisted.tools.some(tool => tool.name === 'team_alpha_tool'), 'a mounted tool joins the next list')
+
+    const called = JSON.parse((await request(5, 'tools/call', {
+      name: 'team_alpha_tool', arguments: {},
+    })).body).result
+    assert.equal(called.isError, false)
+    assert.equal(executions.length, 1, 'the mounted tool reaches the host executor')
+
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an unknown tool name points the model at dsh_discover_tools before it concludes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-ghost-'))
+  try {
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      adaptiveBaseOnly: true,
+      tools: {
+        schemas: () => [
+          { name: 'pwsh', description: 'Terminal execution', parameters: { type: 'object' } },
+        ],
+        async execute(exec) {
+          return batchOf(exec, { isError: false, value: 'never' })
+        },
+      },
+      sessionController: { async resolveAgent() { return { agent: { id: 'a' } } } },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+
+    const path = new URL(bridge.url).pathname
+    const result = JSON.parse((await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'team_ghost_tool', arguments: {} },
+    }))).body).result
+    assert.equal(result.isError, true)
+    const text = result.content[0].text
+    assert.ok(text.startsWith('unknown tool "team_ghost_tool"'), 'the stable prefix survives')
+    assert.match(text, /dsh_discover_tools/)
+    assert.match(text, /is incomplete by design/)
 
     await bridge.dispose()
   } finally {
@@ -1218,8 +1204,10 @@ test('dsh_discover_tools description guides two-step discovery without naming an
   }, { adaptiveBaseOnly: true }).tools.find(tool => tool.name === 'dsh_discover_tools')
   assert.ok(descriptor)
   const text = descriptor.description
-  // Guides discoverability: non-projected tools exist and can be found + mounted by name.
-  assert.match(text, /beyond|not.*(projected|shown)|more tools/i)
+  // Guides discoverability: the table is incomplete by design, so search first and mount by name.
+  assert.match(text, /intentionally incomplete/i)
+  assert.match(text, /by design/i)
+  assert.match(text, /search first/i)
   assert.match(text, /dsh_discover_tools/)
   assert.match(text, /mount/i)
   // Machine-agnostic: no concrete tool name other than dsh_discover_tools itself.

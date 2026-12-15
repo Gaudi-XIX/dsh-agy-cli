@@ -90,40 +90,9 @@ export function isBaseDshTool(name: string): boolean {
   return false
 }
 
-// DS Bot 自有身份平面（花名册/委派/便签/群/记忆/提问卡片/能力管理/自己的会话）。
-// 名单以 ds-bot src/host 的 rt.teamTools 注册点为准；重集成面（browser/connector/
-// secret/schedule_script…）留在 dsh_discover_tools 按需挂载。
-export const BOT_PLANE_TOOLS: ReadonlySet<string> = new Set([
-  // tools.js
-  'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot',
-  'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'post_to_group', 'group_todo',
-  'ask_user', 'show_view',
-  'list_capabilities', 'save_capability', 'delete_capability',
-  'attach_capability', 'detach_capability', 'use_pack', 'drop_pack',
-  // memory.js
-  'bot_remember', 'bot_forget', 'bot_recall',
-  // groups.js
-  'group_relay', 'read_own_chat', 'read_group_chat',
-  // tasks.js / goals.js / schedules.js
-  'group_task', 'group_goal', 'group_schedule_create',
-  // issue-report.js
-  'prepare_ds_bot_issue',
-  // side-app.js
-  'open_canvas', 'open_reader',
-])
-
-export function isBotPlaneDshTool(name: string): boolean {
-  return BOT_PLANE_TOOLS.has(name)
-}
-
-export function isProjectableBaseTool(name: string): boolean {
-  return isBaseDshTool(name) || isBotPlaneDshTool(name)
-}
-
 export const DISCOVER_TOOLS_DESCRIPTOR: McpToolDescriptor = Object.freeze({
   name: 'dsh_discover_tools',
-  description: 'The host may have more tools beyond the ones projected here (for example web search, page fetching, or other capabilities), especially when only base tools are shown. If a task seems blocked by a missing capability, call dsh_discover_tools with keywords to search the full host registry and mount matching tools into the session by name; mounted tools become immediately usable in the same session.',
+  description: 'This tool list is intentionally incomplete: only base execution, file, and search actions are projected to keep every turn cheap, and that is by design, not a failure. If a capability you need is not listed, call dsh_discover_tools with keywords to search the full host registry and mount the matching tool by name; a mounted tool is immediately callable in the same session. Only after a keyword search returns nothing may you tell the user the host does not provide that capability, so search first whenever you are unsure.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -255,7 +224,7 @@ export function projectDshTools(
       continue
     }
     if (options.adaptiveBaseOnly === true && allow === undefined) {
-      const isBase = isProjectableBaseTool(name)
+      const isBase = isBaseDshTool(name)
       const isMounted = options.mountedTools?.has(name) === true
       if (!isBase && !isMounted) {
         excluded.push(name)

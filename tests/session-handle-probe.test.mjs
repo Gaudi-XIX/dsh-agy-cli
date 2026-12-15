@@ -33,7 +33,7 @@ async function contextWithOnlyRealSessionId() {
   }
 }
 
-test('probe: ds-bot handle digest is derived from the real host session id', () => {
+test('probe: the cache-affinity handle digest is derived from the real host session id', () => {
   const digest = createHash('sha256')
     .update(JSON.stringify(['session', REAL_ID]))
     .digest('hex')
@@ -43,7 +43,7 @@ test('probe: ds-bot handle digest is derived from the real host session id', () 
   assert.equal(HANDLE, `h:session:${digest}`)
 })
 
-test('probe: frozen ds-bot rewrite restores the only session id the store knows', async () => {
+test('probe: a frozen external rewrite restores the only session id the store knows', async () => {
   const messages = Object.freeze([{ role: 'user', content: 'list files' }])
   const signal = new AbortController().signal
   const toolHistory = Object.freeze([])

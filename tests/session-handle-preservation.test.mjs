@@ -77,7 +77,7 @@ test('no recorded key falls back to the incoming sessionId', () => {
   assert.equal(restoreOriginalSessionId(unrelated), 'session-unrelated')
 })
 
-test('prepend listener captures before the ds-bot sessionId rewrite', () => {
+test('prepend listener captures before an external sessionId rewrite', () => {
   const listeners = []
   const bus = {
     on(name, listener, options) {
@@ -92,7 +92,7 @@ test('prepend listener captures before the ds-bot sessionId rewrite', () => {
   const order = []
 
   bus.on('llm/stream', options => {
-    order.push('ds-bot')
+    order.push('rewriter')
     options.sessionId = HANDLE
   }, {})
   bus.on('llm/stream', options => {
@@ -103,7 +103,7 @@ test('prepend listener captures before the ds-bot sessionId rewrite', () => {
   const options = request({ keys: ['signal', 'messages'] })
   bus.emit(options)
 
-  assert.deepEqual(order, ['agy', 'ds-bot'])
+  assert.deepEqual(order, ['agy', 'rewriter'])
   assert.equal(options.sessionId, HANDLE)
   assert.equal(restoreOriginalSessionId(rewritten(options)), REAL_ID)
 })

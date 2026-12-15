@@ -434,9 +434,10 @@ export function apply(ctx: Context, config: ConfigType): void {
     })
   }
 
-  // ds-bot may replace options.sessionId with a cache-affinity handle while the
-  // llm/stream waterfall runs. Capture the host-issued id first; the adapter
-  // restores it from the stable per-request keys before DSH trust checks run.
+  // An external consumer may replace options.sessionId with a cache-affinity
+  // handle while the llm/stream waterfall runs. Capture the host-issued id
+  // first; the adapter restores it from the stable per-request keys before DSH
+  // trust checks run.
   ctx.on?.('llm/stream', (options, next) => {
     captureOriginalSessionId(options)
     return next()

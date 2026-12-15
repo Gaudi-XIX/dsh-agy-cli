@@ -82,6 +82,22 @@ test('structured tool protocol renders a bounded DSH-owned prompt contract', () 
   assert.match(appended, /^=== DSH TOOL PROTOCOL V1 ===[\s\S]+=== USER ===/)
   assert.ok(Buffer.byteLength(rendered, 'utf8') <= TOOL_PROTOCOL_LIMITS.maxPromptContractBytes)
 })
+test('the prompt contract calls the tool table incomplete and names the discovery tool once', () => {
+  const rendered = renderToolProtocolPrompt(createStructuredToolProtocol(tools))
+  assert.equal(rendered.split('dsh_discover_tools').length - 1, 1, 'the discovery tool is named exactly once')
+
+  // The fixed skeleton must not name any instance tool: drop the two JSON data
+  // lines, then assert no instance-shaped name survives in the prose.
+  const skeleton = rendered
+    .split('\n')
+    .filter(line => !line.startsWith('ALLOWLISTED_DSH_TOOLS_JSON=') && !line.startsWith('REQUIRED_DSH_TOOL_ARGUMENT_KEYS_JSON='))
+    .join('\n')
+  assert.equal(/\b[a-z]+_bot[a-z_]*\b/.test(skeleton), false)
+  assert.equal(/team[A-Za-z_]*tool/.test(skeleton), false)
+
+  assert.match(rendered, /never assert that a capability is absent/, 'the no-absence-without-search rule stays in the contract')
+  assert.ok(Buffer.byteLength(rendered, 'utf8') <= TOOL_PROTOCOL_LIMITS.maxPromptContractBytes)
+})
 
 test('structured tool protocol accepts a valid message and fragmented tool call', () => {
   assert.deepEqual(

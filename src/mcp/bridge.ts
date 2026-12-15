@@ -37,7 +37,7 @@ import {
   validateToolArguments,
   NEVER_PROJECTED_TOOLS,
   DISCOVER_TOOLS_DESCRIPTOR,
-  isProjectableBaseTool,
+  isBaseDshTool,
   type DshToolRegistryLike,
   type ToolProjectionResult,
 } from './tool-projection.js'
@@ -692,7 +692,7 @@ async function executeDshTool(
       tools: matched.map(t => ({
         name: t.name,
         description: t.description,
-        mounted: isProjectableBaseTool(t.name) || mountedSet.has(t.name),
+        mounted: isBaseDshTool(t.name) || mountedSet.has(t.name),
       })),
     }
 
@@ -729,7 +729,13 @@ async function executeDshTool(
   }
   if (descriptor === undefined) {
     if (agent !== undefined) {
-      return { content: [{ type: 'text', text: `unknown tool "${name}"` }], isError: true }
+      return {
+        content: [{
+          type: 'text',
+          text: `unknown tool "${name}": the tool list this session was given is incomplete by design, so call dsh_discover_tools with keywords to search the host registry and mount the matching tool before telling the user the host cannot do it.`,
+        }],
+        isError: true,
+      }
     }
   } else {
     const problems = validateToolArguments(descriptor.inputSchema, args)
