@@ -1,0 +1,220 @@
+import { AcpClient, AcpClientError } from './client.js'
+
+/**
+ * One ACP session on an already-initialized client.
+ *
+ * The session owns the prompt turn: it correlates `session/update`
+ * notifications with the in-flight `session/prompt` request, turns an
+ * AbortSignal into `session/cancel`, and enforces the protocol rule that only
+ * one prompt may be in flight per session.
+ */
+export const ACP_PROTOCOL_VERSION = 1
+
+export type AcpSessionUpdate = { readonly sessionUpdate: string; readonly [key: string]: unknown }
+
+export interface AcpContentBlock {
+  readonly type: string
+  readonly [key: string]: unknown
+}
+
+export interface AcpInitializeResult {
+  readonly protocolVersion?: number
+  readonly agentCapabilities?: Record<string, unknown>
+  readonly agentInfo?: Record<string, unknown>
+  readonly authMethods?: readonly unknown[]
+  readonly [key: string]: unknown
+}
+
+export interface AcpNewSessionResult {
+  readonly sessionId: string
+  readonly modes?: Record<string, unknown>
+  readonly models?: Record<string, unknown>
+  readonly configOptions?: readonly unknown[]
+  readonly [key: string]: unknown
+}
+
+export interface AcpPromptResult {
+  readonly stopReason: string
+  readonly usage?: Record<string, unknown>
+  readonly [key: string]: unknown
+}
+
+export interface AcpPromptOptions {
+  readonly onUpdate?: (update: AcpSessionUpdate) => void
+  readonly signal?: AbortSignal
+  /** Absolute cap for the whole turn; 0 disables the cap. */
+  readonly timeoutMs?: number
+  /** Cap on the quiet period between updates; 0 disables the cap. */
+  readonly idleTimeoutMs?: number
+}
+
+export interface AcpSessionCreateOptions {
+  readonly cwd: string
+  readonly mcpServers?: readonly Record<string, unknown>[]
+  readonly additionalDirectories?: readonly string[]
+  readonly _meta?: Record<string, unknown>
+}
+
+export interface AcpSessionResumeOptions extends AcpSessionCreateOptions {
+  readonly sessionId: string
+}
+
+export class AcpSession {
+  private readonly client: AcpClient
+  private readonly unsubscribe: () => void
+  private session: AcpNewSessionResult | undefined
+  private initialized: AcpInitializeResult | undefined
+  private active: ((update: AcpSessionUpdate) => void) | undefined
+  private cancelled = false
+
+  constructor(client: AcpClient) {
+    this.client = client
+    this.unsubscribe = client.onNotification((method, params) => this.receive(method, params))
+  }
+
+  get sessionId(): string | undefined {
+    return this.session?.sessionId
+  }
+
+  get capabilities(): AcpInitializeResult | undefined {
+    return this.initialized
+  }
+
+  async initialize(): Promise<AcpInitializeResult> {
+    if (this.initialized !== undefined) return this.initialized
+    const result = await this.client.request<AcpInitializeResult>('initialize', {
+      protocolVersion: ACP_PROTOCOL_VERSION,
+      clientCapabilities: {
+        fs: { readTextFile: true, writeTextFile: true },
+        terminal: false,
+      },
+    })
+    this.initialized = result
+    return result
+  }
+
+  async newSession(options: AcpSessionCreateOptions): Promise<AcpNewSessionResult> {
+    await this.initialize()
+    const result = await this.client.request<AcpNewSessionResult>('session/new', sessionParams(options))
+    this.session = result
+    return result
+  }
+
+  async resume(options: AcpSessionResumeOptions): Promise<AcpNewSessionResult> {
+    await this.initialize()
+    const result = await this.client.request<AcpNewSessionResult>('session/resume', {
+      ...sessionParams(options),
+      sessionId: options.sessionId,
+    })
+    this.session = result
+    return result
+  }
+
+  /**
+   * Run one prompt turn. Updates stream through `onUpdate`; the promise settles
+   * with the `session/prompt` result, whose `stopReason` and `usage` are the
+   * turn's authoritative termination facts.
+   */
+  async prompt(blocks: readonly AcpContentBlock[], options: AcpPromptOptions = {}): Promise<AcpPromptResult> {
+    const sessionId = this.requireSessionId()
+    if (this.active !== undefined) {
+      throw new AcpClientError('an ACP prompt is already in flight for this session', 'SESSION_BUSY', { sessionId })
+    }
+    this.cancelled = false
+    const idleTimeoutMs = options.idleTimeoutMs ?? 0
+    let idleTimer: NodeJS.Timeout | undefined
+    let idleReject: ((error: Error) => void) | undefined
+    const idle = idleTimeoutMs > 0
+      ? new Promise<never>((_, reject) => {
+        idleReject = reject
+      })
+      : undefined
+    const armIdle = (): void => {
+      if (idleTimeoutMs <= 0) return
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        void this.cancel()
+        idleReject?.(new AcpClientError(
+          `ACP turn was idle for ${idleTimeoutMs} ms`,
+          'REQUEST_TIMEOUT',
+          { sessionId, idleTimeoutMs },
+        ))
+      }, idleTimeoutMs)
+      idleTimer.unref?.()
+    }
+    armIdle()
+    this.active = update => {
+      armIdle()
+      options.onUpdate?.(update)
+    }
+    const abort = (): void => {
+      void this.cancel()
+    }
+    options.signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const turn = this.client.request<AcpPromptResult>(
+        'session/prompt',
+        { sessionId, prompt: blocks as unknown[] },
+        { timeoutMs: options.timeoutMs ?? 0 },
+      )
+      const result = idle === undefined ? await turn : await Promise.race([turn, idle])
+      if (options.signal?.aborted === true) {
+        throw new AcpClientError('ACP prompt was aborted', 'PROTOCOL', { sessionId })
+      }
+      return result
+    } finally {
+      this.active = undefined
+      clearTimeout(idleTimer)
+      options.signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  async cancel(): Promise<void> {
+    const sessionId = this.sessionId
+    if (sessionId === undefined) return
+    this.cancelled = true
+    this.client.notify('session/cancel', { sessionId })
+  }
+
+  async setConfig(optionId: string, value: string): Promise<unknown> {
+    const sessionId = this.requireSessionId()
+    return this.client.request('session/set_config_option', { sessionId, configId: optionId, value })
+  }
+
+  /**
+   * Stop receiving notifications. The client and its process stay alive: a
+   * session is a conversation, not a channel.
+   */
+  dispose(): void {
+    this.unsubscribe()
+    this.active = undefined
+  }
+
+  private receive(method: string, params: Record<string, unknown> | undefined): void {
+    if (method !== 'session/update' || params === undefined) return
+    const sessionId = this.sessionId
+    if (sessionId === undefined || params.sessionId !== sessionId) return
+    const update = params.update
+    if (typeof update !== 'object' || update === null) return
+    this.active?.(update as AcpSessionUpdate)
+  }
+
+  private requireSessionId(): string {
+    const sessionId = this.sessionId
+    if (sessionId === undefined) {
+      throw new AcpClientError('ACP session has not been created yet', 'PROTOCOL')
+    }
+    return sessionId
+  }
+}
+
+function sessionParams(options: AcpSessionCreateOptions): Record<string, unknown> {
+  return {
+    cwd: options.cwd,
+    mcpServers: options.mcpServers ?? [],
+    ...(options.additionalDirectories === undefined
+      ? {}
+      : { additionalDirectories: [...options.additionalDirectories] }),
+    ...(options._meta === undefined ? {} : { _meta: options._meta }),
+  }
+}

@@ -1,0 +1,149 @@
+import { AcpClient, AcpClientError } from './client.js'
+import { AcpSession, type AcpContentBlock, type AcpSessionUpdate, type AcpPromptResult } from './session.js'
+import { LlmError } from '@deepseek-ai/dsh-llm'
+
+/**
+ * One ACP turn, as the provider drives it: the caller hands over the prompt and
+ * receives the server's `session/update` values as they arrive. Everything the
+ * provider needs about the turn after it settles is the prompt result.
+ */
+export interface AcpTurnRequest {
+  prompt: string
+  /** Session id to resume; omitted means a fresh `session/new`. */
+  conversation?: string | undefined
+  cwd?: string | undefined
+  env?: NodeJS.ProcessEnv | undefined
+  addDirs?: readonly string[] | undefined
+  model?: string | undefined
+  mode?: string | undefined
+  reasoningEffort?: string | undefined
+  timeoutMs?: number | undefined
+  idleTimeoutMs?: number | undefined
+  signal?: AbortSignal | undefined
+  onUpdate?: ((update: AcpSessionUpdate) => void) | undefined
+}
+
+export interface AcpTurnResult extends AcpPromptResult {
+  sessionId: string
+  /** True when the turn created a session instead of resuming one. */
+  created: boolean
+}
+
+export type AcpTurn = (request: AcpTurnRequest) => Promise<AcpTurnResult>
+
+export interface AcpTurnFactoryOptions {
+  executable: string
+  /** Overrides the default `acp --stdio` argv; the test harness points it at a fake server. */
+  args?: readonly string[] | undefined
+  cwd?: string | undefined
+  env?: NodeJS.ProcessEnv | undefined
+  onLog?: ((line: string) => void) | undefined
+  platform?: NodeJS.Platform | undefined
+  arch?: string | undefined
+  noConsole?: boolean | undefined
+}
+
+const CANCELLED_STOP_REASONS = new Set(['cancelled', 'canceled'])
+
+/**
+ * Default turn driver: one `agy acp --stdio` child per turn, one session inside
+ * it. A turn that carries a session id resumes that AGY conversation, so a DSH
+ * session keeps its context without the worker pool the retired transport kept.
+ */
+export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
+  return async function acpTurn(request: AcpTurnRequest): Promise<AcpTurnResult> {
+    const cwd = request.cwd ?? factory.cwd
+    const env = request.env ?? factory.env
+    const client = new AcpClient({
+      executable: factory.executable,
+      ...(factory.args === undefined ? {} : { args: factory.args }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(env === undefined ? {} : { env }),
+      ...(factory.platform === undefined ? {} : { platform: factory.platform }),
+      ...(factory.arch === undefined ? {} : { arch: factory.arch }),
+      ...(factory.noConsole === undefined ? {} : { noConsole: factory.noConsole }),
+      onLog: (record: Readonly<Record<string, unknown>>) => factory.onLog?.(JSON.stringify(record)),
+    })
+    const session = new AcpSession(client)
+    try {
+      await session.initialize()
+      const created = request.conversation === undefined
+      const resolved = created
+        ? await session.newSession({
+          cwd: request.cwd ?? factory.cwd ?? process.cwd(),
+          mcpServers: [],
+          ...(additionalDirectoriesOf(request).length === 0
+            ? {}
+            : { additionalDirectories: additionalDirectoriesOf(request) }),
+        })
+        : await session.resume({
+          sessionId: request.conversation as string,
+          cwd: request.cwd ?? factory.cwd ?? process.cwd(),
+          mcpServers: [],
+        })
+      await applyConfig(session, request)
+
+      const blocks: AcpContentBlock[] = [{ type: 'text', text: request.prompt }]
+      const result = await session.prompt(blocks, {
+        ...(request.onUpdate === undefined ? {} : { onUpdate: request.onUpdate }),
+        ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        ...(request.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: request.idleTimeoutMs }),
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
+      })
+      if (isCancelled(result)) {
+        throw new LlmError('AGY request was cancelled', 'ABORTED')
+      }
+      return { ...result, sessionId: resolved.sessionId, created }
+    } catch (error) {
+      if (request.signal?.aborted === true) {
+        throw new LlmError('AGY request was cancelled', 'ABORTED')
+      }
+      throw toLlmError(error, request.conversation !== undefined)
+    } finally {
+      session.dispose()
+      await client.close().catch(() => undefined)
+    }
+  }
+}
+
+function additionalDirectoriesOf(request: AcpTurnRequest): string[] {
+  return (request.addDirs ?? []).filter(directory => directory.length > 0)
+}
+
+function isCancelled(result: AcpPromptResult): boolean {
+  return CANCELLED_STOP_REASONS.has(String(result.stopReason).toLowerCase())
+}
+
+/**
+ * ACP keeps per-session knobs in `configOptions`; AGY advertises `model`,
+ * `thought_level` and `mode`. A rejected option is a diagnostic, never a
+ * reason to abandon the turn.
+ */
+async function applyConfig(session: AcpSession, request: AcpTurnRequest): Promise<void> {
+  const entries: Array<[string, string]> = []
+  if (request.model !== undefined && request.model.length > 0) entries.push(['model', request.model])
+  if (request.reasoningEffort !== undefined) entries.push(['thought_level', request.reasoningEffort])
+  if (request.mode !== undefined) entries.push(['mode', request.mode])
+  for (const [optionId, value] of entries) {
+    try {
+      await session.setConfig(optionId, value)
+    } catch {
+      // Unknown option ids are the server's call; the turn continues without.
+    }
+  }
+}
+
+function toLlmError(error: unknown, resumed: boolean): LlmError {
+  if (error instanceof LlmError) return error
+  if (error instanceof AcpClientError) {
+    if (error.code === 'REQUEST_TIMEOUT') return new LlmError(error.message, 'TIMEOUT', { cause: error })
+    // A resume the server does not know is the conversation mismatch the
+    // adapter turns into a one-time full-history retry.
+    if (resumed && error.code === 'SERVER_ERROR') {
+      return new LlmError(error.message, 'CONVERSATION_MISMATCH', { cause: error })
+    }
+    return new LlmError(error.message, 'AGY_PROCESS', { cause: error })
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return new LlmError(message, 'AGY_PROCESS', { cause: error })
+}
