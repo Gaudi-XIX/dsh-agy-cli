@@ -407,6 +407,22 @@ test('the mounted endpoint rejects a missing token and a non-loopback peer', asy
   assert.equal(status, 403)
 })
 
+test('the mounted endpoint asks the carrier for anonymous admission', async () => {
+  // DSH 0.3.0 carriers default every route to `auth: 'required'`, and that gate
+  // answers 401 before any handler runs. The bridge authenticates itself with a
+  // Bearer token (asserted above), so the route must opt out of host auth.
+  const webServer = fakeWebServer()
+  const endpoint = mountMcpEndpoint(webServer, {
+    serverName: 'dsh',
+    serverVersion: '1.0.0',
+    instructions: 'bridge',
+    listTools: async () => [],
+    callTool: async () => ({ content: [], isError: false }),
+  })
+  const route = webServer.routes.get(new URL(endpoint.url).pathname)
+  assert.equal(route.auth, 'anonymous')
+})
+
 test('the endpoint completes an initialize handshake over HTTP', async () => {
   const webServer = fakeWebServer()
   const endpoint = mountMcpEndpoint(webServer, {

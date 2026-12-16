@@ -37,6 +37,13 @@ export interface DshWebRoute {
   readonly kind: 'exact' | 'prefix'
   readonly path: string
   readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  /**
+   * Host admission policy for this route; the carrier defaults to `required`.
+   * DSH 0.3.0 gates every carrier route behind host authentication, so a route
+   * that carries its own Bearer check must ask for `anonymous` — otherwise the
+   * caller is refused before the handler ever runs.
+   */
+  readonly auth?: 'required' | 'anonymous'
 }
 
 export interface McpEndpointIdentity {
@@ -204,7 +211,7 @@ export function mountMcpEndpoint(
     }
   }
 
-  const release = webServer.register({ kind: 'exact', path, handler })
+  const release = webServer.register({ kind: 'exact', path, handler, auth: 'anonymous' })
   // Read the port lazily: the carrier reports it only after its own listen
   // callback, which may be later than this registration.
   const port = webServer.port

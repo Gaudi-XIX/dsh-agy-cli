@@ -34,6 +34,7 @@ import {
 } from './agy-registration.js'
 import {
   projectDshTools,
+  hasDshToolReader,
   validateToolArguments,
   NEVER_PROJECTED_TOOLS,
   DISCOVER_TOOLS_DESCRIPTOR,
@@ -251,7 +252,7 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
   if (options.webServer === undefined || typeof options.webServer.register !== 'function') {
     return inactive('host webServer service is unavailable')
   }
-  if (typeof options.tools?.schemas !== 'function' || typeof options.tools?.execute !== 'function') {
+  if (!hasDshToolReader(options.tools) || typeof options.tools?.execute !== 'function') {
     return inactive('host tools service is unavailable')
   }
 

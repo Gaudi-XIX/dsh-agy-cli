@@ -17,7 +17,37 @@ import { BATCH_TOOL_DESCRIPTORS } from './batch-tools.js'
 
 /** The subset of `ctx.tools` this module needs. */
 export interface DshToolRegistryLike {
-  schemas(scope?: unknown): readonly unknown[]
+  /**
+   * 0.3.0 and later: the entries the viewing scope declares, as
+   * `ToolDefinition`s (`name`/`description`/`parameters` are what the
+   * projection reads, so the two shapes agree).
+   */
+  getAll?(scope?: unknown): readonly unknown[]
+  /** 0.2.x and earlier: the schema view of the same registry. */
+  schemas?(scope?: unknown): readonly unknown[]
+}
+
+/**
+ * `ctx.tools.schemas()` was retired in 0.3.0; `getAll()` returns the same
+ * entries. Reading only the old name turned every bridge dormant on the
+ * upgraded host, so both are accepted and `getAll` wins.
+ */
+function registryReader(
+  registry: DshToolRegistryLike,
+): ((scope?: unknown) => readonly unknown[]) | undefined {
+  if (typeof registry.getAll === 'function') {
+    return (scope) => registry.getAll!(scope)
+  }
+  if (typeof registry.schemas === 'function') {
+    return (scope) => registry.schemas!(scope)
+  }
+  return undefined
+}
+
+/** True when the registry can still list the entries the projection reads. */
+export function hasDshToolReader(registry: DshToolRegistryLike | undefined): boolean {
+  if (registry === undefined) return false
+  return typeof registry.getAll === 'function' || typeof registry.schemas === 'function'
 }
 
 export interface DshToolSchemaLike {
@@ -195,12 +225,13 @@ export function projectDshTools(
 ): ToolProjectionResult {
   const excluded: string[] = []
   const maxTools = options.maxTools ?? Number.POSITIVE_INFINITY
-  if (registry === undefined || typeof registry.schemas !== 'function') {
+  const read = registry === undefined ? undefined : registryReader(registry)
+  if (read === undefined) {
     return { tools: [], excluded }
   }
   let raw: readonly unknown[]
   try {
-    raw = registry.schemas(options.scope) ?? []
+    raw = read(options.scope) ?? []
   } catch {
     return { tools: [], excluded }
   }
