@@ -25,6 +25,7 @@ import { SessionRegistry } from './session/store.js'
 import { FileSessionStore, resolveSessionStorePath } from './session/file-store.js'
 import type { DshContextLookup, DshSessionStoreLike } from './dsh/context.js'
 import { captureOriginalSessionId } from './dsh/original-session.js'
+import { rootOf } from './dsh/root.js'
 
 export const name = 'dsh-agy-cli'
 /**
@@ -370,7 +371,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       }
     }
     ctx.effect(() => {
-      retainDshMcpBridge(ctx.root, bridgeKey)
+      retainDshMcpBridge(rootOf(ctx), bridgeKey)
       let cancelled = false
       void (async () => {
         const [webServer, tools] = await Promise.all([
@@ -378,7 +379,7 @@ export function apply(ctx: Context, config: ConfigType): void {
           waitForService(() => ctx.get('tools') as DshToolRuntimeLike | undefined, BRIDGE_SERVICE_WAIT_MS),
         ])
         if (cancelled) return
-        const bridge = await acquireDshMcpBridge(ctx.root, bridgeKey, {
+        const bridge = await acquireDshMcpBridge(rootOf(ctx), bridgeKey, {
           webServer: webServer as DshWebServerLike,
           tools: tools as DshToolRuntimeLike,
           // Late-bound on purpose: this plugin loads before the Session
@@ -414,7 +415,7 @@ export function apply(ctx: Context, config: ConfigType): void {
           },
         })
         if (cancelled) {
-          await releaseDshMcpBridge(ctx.root, bridgeKey)
+          await releaseDshMcpBridge(rootOf(ctx), bridgeKey)
           return
         }
         toolBridge = bridge
@@ -429,7 +430,7 @@ export function apply(ctx: Context, config: ConfigType): void {
       return () => {
         cancelled = true
         toolBridge = undefined
-        return releaseDshMcpBridge(ctx.root, bridgeKey)
+        return releaseDshMcpBridge(rootOf(ctx), bridgeKey)
       }
     })
   }

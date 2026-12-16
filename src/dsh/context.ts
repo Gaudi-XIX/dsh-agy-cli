@@ -14,6 +14,8 @@ import {
   DSH_WORKSPACE_UNAVAILABLE_CODE,
 } from '../provider/error-codes.js'
 
+import { rootOf } from './root.js'
+
 /** Minimal Cordis reflection seam; no DSH runtime package is required at compile time. */
 export interface DshContextLookup {
   get(name: string): unknown
@@ -262,9 +264,11 @@ function service<T>(context: DshContextLookup | undefined, name: string): T | un
   try {
     const direct = context.get(name) as T | undefined
     if (direct !== undefined) return direct
-    // Desktop 0.2.0 mounts harness services on the root context while a plugin
-    // sees its own loader scope; fall through to the root before giving up.
-    const root = (context as { root?: DshContextLookup }).root
+    // The host mounts harness services on the root context while a plugin sees
+    // its own loader scope; fall through to the root before giving up. Cordis
+    // 4.2 dropped the `ctx.root` property (undeclared reads throw), so resolve
+    // the root through the symbol-first helper instead of reading it directly.
+    const root = rootOf(context as object) as DshContextLookup | undefined
     const viaRoot = root?.get?.(name) as T | undefined
     if (viaRoot !== undefined) return viaRoot
     return undefined

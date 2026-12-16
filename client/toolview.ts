@@ -1190,7 +1190,7 @@ function AgyRunCodeToolView(props?: unknown): unknown {
 export function installAgyToolView(ctx: {
 	slots: {
 		inject(name: string, register: () => () => void): void;
-		register(opts: { name: string; key?: string; id: string; order?: number; label?: string | (() => string); locale?: string }, C: (p: unknown) => unknown): () => void;
+		register(opts: { name: string; key?: string; id: string; order?: number; priority?: number; label?: string | (() => string); locale?: string }, C: (p: unknown) => unknown): () => void;
 	};
 }): void {
 	ctx.slots.inject('tool.call.toolview', () => {
@@ -1205,7 +1205,7 @@ export function installAgyToolView(ctx: {
 		// addition), so AgyRunCodeToolView also owns the presentation of ordinary
 		// non-mirror programs — hence the locale namespace for its title/copy labels.
 		const d2 = ctx.slots.register(
-			{ name: 'tool.call.toolview', key: 'run_code', id: 'agy-run-code-view', label: 'Antigravity (code mode)', locale: NS },
+			{ name: 'tool.call.toolview', key: 'run_code', id: 'agy-run-code-view', priority: -1, label: 'Antigravity (code mode)', locale: NS },
 			AgyRunCodeToolView as (p: unknown) => unknown,
 		);
 		return () => { d2(); d1(); };
