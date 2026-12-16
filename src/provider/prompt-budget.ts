@@ -1,4 +1,23 @@
-import { getAgyUserMessageByteLength } from '../agy/stream-protocol.js'
+
+const ACP_PROMPT_FRAME_OVERHEAD = 0
+
+/**
+ * Bytes of the ACP `session/prompt` frame that carries this prompt. The
+ * session id is a fixed-shape UUID placeholder so the budget does not depend
+ * on which conversation the turn happens to resume.
+ */
+function getAcpPromptFrameBytes(text: string): number {
+  const frame = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/prompt',
+    params: {
+      sessionId: '00000000-0000-0000-0000-000000000000',
+      prompt: [{ type: 'text', text }],
+    },
+  }) + '\n'
+  return Buffer.byteLength(frame, 'utf8') + ACP_PROMPT_FRAME_OVERHEAD
+}
 
 export const DEFAULT_INPUT_FRAME_LIMIT_BYTES = 256 * 1024
 // AGY's text input is practically truncated below the stream frame limit.
@@ -733,8 +752,8 @@ function fitPromptToFrame(
   maxFrameBytes: number,
 ): string {
   let candidate = prompt
-  while (getAgyUserMessageByteLength(candidate) > maxFrameBytes) {
-    const frameBytes = getAgyUserMessageByteLength(candidate)
+  while (getAcpPromptFrameBytes(candidate) > maxFrameBytes) {
+    const frameBytes = getAcpPromptFrameBytes(candidate)
     const segments = collectToolResultSegments(candidate)
     const segment = segments.find(item => byteLength(item.text) > byteLength(TOOL_RESULT_MARKER))
     if (segment === undefined) throw new AgyPromptBudgetError(frameBytes, maxFrameBytes)
@@ -787,7 +806,7 @@ export function boundAgyPrompt(
   )
   const boundedPrompt = fitPromptToFrame(history.prompt, options.maxFrameBytes)
   const segments = collectToolResultSegments(boundedPrompt)
-  const frameBytes = getAgyUserMessageByteLength(boundedPrompt)
+  const frameBytes = getAcpPromptFrameBytes(boundedPrompt)
   return {
     prompt: boundedPrompt,
     promptBytes: byteLength(boundedPrompt),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -95,7 +96,7 @@ function captureAdapter(deps = {}) {
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
     ...deps,
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
       // A resumed turn echoes the requested conversation; a bootstrap turn mints
       // a fresh one.
@@ -104,7 +105,7 @@ function captureAdapter(deps = {}) {
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
       call += 1
       return result()
-    },
+    }),
   })
   return { adapter, captured }
 }

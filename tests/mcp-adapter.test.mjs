@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
 
 import { AgyAdapter } from '../lib/provider/agy.js'
@@ -173,7 +174,7 @@ function liveBridge() {
 
 function adapterOptions(runner, extra = {}) {
   return {
-    runAgyProcess: runner,
+    acpTurn: legacyTurn(runner),
     resolveToolBridge: () => undefined,
     dshContext: trustedDshContext(),
     ...extra,

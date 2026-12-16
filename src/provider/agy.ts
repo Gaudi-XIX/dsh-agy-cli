@@ -22,21 +22,21 @@ import type {
   ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import {
-  ExperimentalAgyTransport,
-  PersistentTransportError,
-  type PersistentTransportResult,
-} from '../agy/persistent-transport.js'
-import {
   AgyProcessError,
   agyProcessDiagnosticOf,
   isAgyReasoningEffort,
-  runAgyProcess,
   type AgyExecutionMode,
   type AgyReasoningEffort,
-  type AgyRequest,
   type AgyStdinMode,
   type ProcessResult,
 } from '../agy/process.js'
+import {
+  createAcpTurn,
+  type AcpTurn,
+  type AcpTurnResult,
+} from '../acp/runner.js'
+import type { AcpSessionUpdate } from '../acp/session.js'
+import { AcpClientError } from '../acp/client.js'
 import {
   createToolActivityGate,
   type IdleControlBinding,
@@ -74,28 +74,6 @@ import {
 import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from '../agy/errors.js'
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
 import type { AgyMcpRegistrationState } from '../mcp/agy-registration.js'
-import {
-  AgyParserError,
-  AgyStreamParser,
-  conversationIdOf,
-  emptyAgyEventCategoryCounts,
-  errorDetailOf,
-  eventCategoryOf,
-  finalResultRawOf,
-  isToolEvent,
-  isDshCarrierRecipient,
-  isPermissionEvent,
-  responseOf,
-  sendMessageOf,
-  statusOf,
-  stepTypeOf,
-  textDeltaOf,
-  toolEventDiagnosticOf,
-  toolEventKindOf,
-  toolNameOf,
-  usageOf,
-  type AgyJsonEvent,
-} from '../agy/parser.js'
 import { resolveAgyExecutable } from '../agy/process.js'
 import { splitModelEffort } from '../agy/effort.js'
 import { createOutputSanitizer } from './transform/sanitizer.js'
@@ -166,11 +144,8 @@ import {
 } from '../dsh/context.js'
 import { restoreOriginalSessionId } from '../dsh/original-session.js'
 
-export type AgyProcessRunner = (request: AgyRequest) => Promise<ProcessResult>
 
 export interface AgyAdapterDependencies {
-  /** Injectable seam for deterministic tests; production uses `runAgyProcess`. */
-  runAgyProcess?: AgyProcessRunner
   /** Injectable quota-free `agy models` command for deterministic tests. */
   runModelDiscovery?: AgyModelDiscoveryCommand
   /** Injectable session mapping; production uses the durable file-backed store. */
@@ -188,7 +163,7 @@ export interface AgyAdapterDependencies {
    * leaves it undefined and the transport is built from the resolved AGY
    * executable.
    */
-  persistentTransport?: PersistentTransportLike
+  acpTurn?: AcpTurn
   /** Optional Cordis reflection seam for the DSH-owned capability context. */
   dshContext?: DshContextLookup
   /**
@@ -210,24 +185,6 @@ export interface AgyAdapterDependencies {
  * structurally so tests can drive the streaming path without a real AGY
  * worker process.
  */
-export interface PersistentTransportLike {
-  request(input: {
-    readonly sessionId: string
-    readonly text: string
-    readonly signal?: AbortSignal
-    readonly timeoutMs?: number
-    readonly idleTimeoutMs?: number
-    readonly maxOutputBytes?: number
-    readonly onEvent?: (payload: unknown) => void
-    readonly agent?: string | undefined
-    readonly model?: string
-    readonly reasoningEffort?: AgyReasoningEffort
-    readonly conversation?: string
-    /** Handed the pause/resume handles while the idle budget is armed. */
-    readonly idleControl?: IdleControlBinding
-    readonly extraArgs?: readonly string[]
-  }): Promise<PersistentTransportResult>
-}
 
 /**
  * The slice of the MCP tool bridge the adapter needs. Declared structurally so
@@ -320,17 +277,6 @@ const DEFAULT_MAX_QUEUE = 32
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_EVENT_LINE_LENGTH = 1_048_576
-const IMAGE_TOOL_PATH_KEYS = new Set(['AbsolutePath', 'absolutePath', 'path', 'file_path', 'filePath'])
-const IMAGE_TOOL_JSON_KEYS = new Set(['args', 'arguments', 'input', 'parameters', 'tool_input', 'toolInput'])
-
-// Defect mitigation (2026-11-25): AGY print mode soft-denies tool confirmations
-// (`Print mode: soft-denying tool confirmation "ReadFile" at step N`), the model
-// then idles and the turn ends with no text and no tool calls, which the host
-// retries as EMPTY_RESPONSE. The AGY CLI exposes no per-tool pre-approval flag
-// for print mode (only the all-tools `--dangerously-skip-permissions`, which is
-// too broad), so on the retry after an EMPTY_RESPONSE we append a short hint at
-// the prompt TAIL — it must not enter the stable prompt prefix (see
-// stableAgyPromptPrefix) so prefix cache hits are preserved.
 const EMPTY_RESPONSE_RETRY_HINT = 'Note: the previous attempt produced no text (a tool confirmation was likely denied in print mode). Reply directly with text now, or use only tools that run without permission confirmation.'
 const EMPTY_RESPONSE_HINT_TTL_MS = 5 * 60_000
 const EMPTY_RESPONSE_HINT_MAX_SESSIONS = 64
@@ -339,49 +285,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function unwrapToolPath(value: string): string {
-  let current = value.trim()
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (!(current.startsWith('"') && current.endsWith('"'))) break
-    try {
-      const decoded: unknown = JSON.parse(current)
-      if (typeof decoded !== 'string') break
-      current = decoded.trim()
-    } catch {
-      current = current.slice(1, -1).trim()
-    }
-  }
-  return current
-}
 
-function imageToolPathCandidates(event: AgyJsonEvent): string[] {
-  const candidates: string[] = []
-  const visit = (value: unknown, key: string | undefined, depth: number): void => {
-    if (depth > 8) return
-    if (typeof value === 'string') {
-      if (key !== undefined && IMAGE_TOOL_PATH_KEYS.has(key)) {
-        candidates.push(unwrapToolPath(value))
-        return
-      }
-      if (key !== undefined && IMAGE_TOOL_JSON_KEYS.has(key)) {
-        try {
-          visit(JSON.parse(value), undefined, depth + 1)
-        } catch {
-          // Some lifecycle events intentionally omit structured tool arguments.
-        }
-      }
-      return
-    }
-    if (Array.isArray(value)) {
-      for (const entry of value) visit(entry, undefined, depth + 1)
-      return
-    }
-    if (!isRecord(value)) return
-    for (const [childKey, child] of Object.entries(value)) visit(child, childKey, depth + 1)
-  }
-  visit(event, undefined, 0)
-  return candidates
-}
 
 function samePath(left: string, right: string): boolean {
   const a = resolve(left)
@@ -394,14 +298,6 @@ function isInsideDirectory(directory: string, selected: string): boolean {
   return !rel.startsWith('..') && !isAbsolute(rel)
 }
 
-function isExpectedImagePath(candidate: string, prepared: PreparedAgyPrompts): boolean {
-  if (!isAbsolute(candidate) || !prepared.bridgeActive) return false
-  const selected = resolve(candidate)
-  const allowed = [prepared.imageDirectory, prepared.imageCacheDirectory].some(directory =>
-    directory !== undefined && isInsideDirectory(directory, selected))
-  if (!allowed) return false
-  return prepared.imagePaths.some(expected => samePath(expected, selected))
-}
 
 /**
  * A staged-image view_file event is the one built-in AGY tool this provider
@@ -412,23 +308,6 @@ function isExpectedImagePath(candidate: string, prepared: PreparedAgyPrompts): b
  * built-in tool event, and any path outside the staged set, still fails closed
  * in dshOwnedToolEventError.
  */
-function isAllowedImageToolEvent(
-  event: AgyJsonEvent,
-  prepared: PreparedAgyPrompts,
-  turnHasImages: boolean,
-): boolean {
-  if (!prepared.bridgeActive || !turnHasImages) return false
-
-  const toolName = toolNameOf(event)
-  if (toolName !== undefined && toolName !== 'view_file') return false
-  if (toolName === undefined && event.event !== 'tool_result') return false
-
-  // Lifecycle events repeat the tool name without arguments; those carry no
-  // path to contradict the staged set. Any path that is present must resolve
-  // to an image staged for this turn.
-  const candidates = imageToolPathCandidates(event)
-  return candidates.every(candidate => isExpectedImagePath(candidate, prepared))
-}
 
 /**
  * AGY may expose its own task-orchestration lifecycle as a step_update tool
@@ -437,55 +316,14 @@ function isAllowedImageToolEvent(
  * input is never executed by this provider. Keep this allowlist deliberately
  * narrow; every other AGY tool event remains fail-closed below.
  */
-function isIgnorableAgyOrchestrationToolEvent(event: AgyJsonEvent): boolean {
-  return event.event === 'step_update'
-    && stepTypeOf(event) === 'tool'
-    && toolNameOf(event) === 'manage_task'
-}
 
 /**
  * One in-flight MCP tool call observed on the AGY event stream. AGY reports the
  * call when it starts and the result when it finishes, so the adapter buffers
  * the opening event and only emits a DSH tool call once the call completed.
  */
-interface AgyMcpToolStep {
-  readonly stepIndex: number
-  readonly toolName: string
-  readonly arguments: unknown
-}
 
 /** Read the MCP tool identity out of an AGY bridged tool step. */
-function mcpToolStepOf(event: AgyJsonEvent): AgyMcpToolStep | undefined {
-  if (event.event !== 'step_update') return undefined
-  const step = (event as { step_update?: Record<string, unknown> }).step_update
-  if (step === undefined || step.step_type !== 'tool') return undefined
-  const info = step.tool_info
-  if (typeof info !== 'object' || info === null) return undefined
-  const record = info as Record<string, unknown>
-  // Which field carries the injected name is not pinned by the upstream docs, so
-  // both are read and the first non-empty one wins.
-  const declared = typeof record.name === 'string' && record.name.length > 0
-    ? record.name
-    : (typeof step.tool_name === 'string' ? step.tool_name : undefined)
-  if (declared === undefined) return undefined
-  const parameters = record.parameters
-  const args = (typeof parameters === 'object' && parameters !== null ? parameters : {}) as Record<string, unknown>
-  const stepIndex = typeof step.step_index === 'number' ? step.step_index : -1
-  if (declared === 'call_mcp_tool') {
-    // AGY <= 1.5.19 wrapped every bridge call in one entrypoint and nested the
-    // real name under `ToolName`. Kept so an older event stream still reads; the
-    // cleanup is gated on a captured 1.5.28 stream.
-    const wrapped = typeof args.ToolName === 'string' ? args.ToolName : undefined
-    if (wrapped === undefined || wrapped.length === 0) return undefined
-    return { stepIndex, toolName: wrapped, arguments: args.Arguments ?? {} }
-  }
-  if (!declared.startsWith(MCP_TOOL_NAME_PREFIX)) return undefined
-  // 1.5.28 injects each tool as `mcp_<server>_<tool>`: the name is the identity
-  // and the step's own parameters are the call arguments.
-  const toolName = declared.slice(MCP_TOOL_NAME_PREFIX.length)
-  if (toolName.length === 0) return undefined
-  return { stepIndex, toolName, arguments: args }
-}
 
 /**
  * One bridged MCP step rendered as a progress line for the reasoning channel.
@@ -516,53 +354,8 @@ function mcpToolStepOf(event: AgyJsonEvent): AgyMcpToolStep | undefined {
 // consecutive steps. A single leading banner line is emitted first; when the
 // row settles, the host's summary falls back to that line (the banner) as the
 // one-line collapsed view.
-function cleanStepTarget(str: string, maxLen = 100): string {
-  const singleLine = str.trim().split(/\r?\n/)[0]?.trim() ?? ''
-  if (!singleLine) return ''
-  const safe = singleLine.replace(/`/g, "'")
-  return safe.length > maxLen ? `${safe.slice(0, maxLen)}…` : safe
-}
 
 /** One process step as its own markdown paragraph (blank line = separator). */
-function mcpStepProcessLine(step: AgyMcpToolStep, state: string): string {
-  const isError = state === 'ERROR'
-  const statusIcon = isError ? '❌' : '🛠️'
-  const rawArgs = step.arguments ?? {}
-  const args = (typeof rawArgs === 'object' && rawArgs !== null ? rawArgs : {}) as Record<string, unknown>
-
-  const pick = (...keys: string[]): string => {
-    for (const k of keys) {
-      const v = args[k]
-      if (typeof v === 'string' && v !== '') return v
-    }
-    return ''
-  }
-
-  let line: string
-  if (step.toolName === 'pwsh' || step.toolName === 'bash') {
-    const verb = isError ? '执行失败' : '执行'
-    const cmd = cleanStepTarget(typeof args.command === 'string' ? args.command : '')
-    line = cmd ? `${statusIcon} [${step.toolName}] ${verb}: \`${cmd}\`` : `${statusIcon} [${step.toolName}] ${verb}`
-  } else if (step.toolName === 'read' || step.toolName === 'write' || step.toolName === 'edit') {
-    const verbBase = step.toolName === 'read' ? '读取' : step.toolName === 'write' ? '写入' : '编辑'
-    const verb = isError ? `${verbBase}失败` : verbBase
-    const p = cleanStepTarget(pick('file_path', 'path'), 120)
-    line = p ? `${statusIcon} [${step.toolName}] ${verb}: \`${p}\`` : `${statusIcon} [${step.toolName}] ${verb}`
-  } else if (step.toolName === 'grep') {
-    const verb = isError ? '检索失败' : '检索'
-    const pat = cleanStepTarget(pick('pattern'))
-    line = pat ? `${statusIcon} [grep] ${verb}: \`${pat}\`` : `${statusIcon} [grep] ${verb}`
-  } else if (step.toolName === 'glob') {
-    const verb = isError ? '查找失败' : '查找'
-    const pat = cleanStepTarget(pick('pattern', 'include'))
-    line = pat ? `${statusIcon} [glob] ${verb}: \`${pat}\`` : `${statusIcon} [glob] ${verb}`
-  } else {
-    const verb = isError ? '执行失败' : '执行'
-    const t = cleanStepTarget(pick('description', 'toolSummary', 'toolAction', 'query', 'url', 'path', 'file_path', 'command'))
-    line = t ? `${statusIcon} [${step.toolName}] ${verb}: \`${t}\`` : `${statusIcon} [${step.toolName}] ${verb}`
-  }
-  return `${line}\n\n`
-}
 
 /**
  * The consolidated process block opens with a banner paragraph. The host's
@@ -586,37 +379,7 @@ function reasoningCloseLine(stepCount: number): string {
   return `〔共 ${stepCount} 步〕\n`
 }
 
-function stepStateOf(event: AgyJsonEvent): string | undefined {
-  if (event.event !== 'step_update') return undefined
-  const step = (event as { step_update?: Record<string, unknown> }).step_update
-  const state = step?.state
-  return typeof state === 'string' ? state : undefined
-}
 
-function dshOwnedToolEventError(
-  event: AgyJsonEvent,
-  toolProtocol: StructuredToolProtocol | undefined,
-  imageContext?: {
-    prepared: PreparedAgyPrompts
-    turnHasImages: boolean
-  },
-  mcpToolsEnabled = false,
-): LlmError | undefined {
-  // Under the MCP bridge AGY is *supposed* to emit tool events: every bridged
-  // MCP step is a DSH tool call travelling over the bridge, so the internal-tool
-  // rejection only applies to the prompt-contract path.
-  if (mcpToolsEnabled && mcpToolStepOf(event) !== undefined) return undefined
-  if (toolProtocol === undefined || !isToolEvent(event)) return undefined
-  if (
-    imageContext !== undefined
-    && isAllowedImageToolEvent(event, imageContext.prepared, imageContext.turnHasImages)
-  ) return undefined
-  if (isIgnorableAgyOrchestrationToolEvent(event)) return undefined
-  return new LlmError(
-    'AGY emitted an internal tool event while DSH-owned tools were enabled',
-    AGY_INTERNAL_TOOL_EVENT_CODE,
-  )
-}
 
 /**
  * AGY's main-agent wrapper may deliver a DSH tool envelope through its
@@ -627,68 +390,8 @@ function dshOwnedToolEventError(
  * address the same DSH-owned carrier through one of its stable DSH runtime
  * recipients (`dsh`, `dsh-session`, or `dsh-runner`) instead of a UUID.
  */
-function dshOwnedCarrierResponseOf(
-  event: AgyJsonEvent,
-  toolProtocol: StructuredToolProtocol | undefined,
-  activeConversationId: string | undefined,
-  telemetry: AgyTelemetry,
-): string | undefined {
-  if (toolProtocol === undefined) return undefined
-  const carrier = sendMessageOf(event)
-  if (carrier === undefined) return undefined
-  const isDefaultApiCarrier = carrier.recipient === 'default_api'
-  const isDshRuntimeCarrier = isDshCarrierRecipient(carrier.recipient)
-  const isSelfConversationCarrier = activeConversationId !== undefined
-    && carrier.recipient === activeConversationId
-  if (!isDefaultApiCarrier && !isDshRuntimeCarrier && !isSelfConversationCarrier) {
-    telemetry.carrierValidation = 'recipient-rejected'
-    return undefined
-  }
-  // Validation is deliberately performed here, before the carrier is
-  // converted into a normal DSH result. This prevents arbitrary AGY messages
-  // from becoming tool calls.
-  try {
-    const envelope = parseStructuredEnvelope(carrier.message, toolProtocol, {
-      onCompatibilityApplied: compatibility => {
-        telemetry.protocolCompatibilityApplied = compatibility
-      },
-    })
-    telemetry.carrierValidation = envelope.kind === 'message' ? 'valid-message' : 'valid-tool-call'
-  } catch (error) {
-    telemetry.carrierValidation = carrierValidationOf(error)
-    recordProtocolFailure(telemetry, carrier.message, error)
-    throw error
-  }
-  return carrier.message
-}
 
-function carrierValidationOf(error: unknown): AgyCarrierValidation {
-  if (!(error instanceof ToolProtocolError)) return 'invalid-envelope'
-  switch (error.code) {
-    case TOOL_PROTOCOL_UNKNOWN_TOOL_CODE:
-      return 'unknown-tool'
-    case TOOL_PROTOCOL_ARGUMENTS_INVALID_CODE:
-      return 'arguments-invalid'
-    case TOOL_PROTOCOL_RESPONSE_LIMIT_CODE:
-      return 'response-limit'
-    case TOOL_PROTOCOL_RESPONSE_INVALID_CODE:
-    default:
-      return 'invalid-envelope'
-  }
-}
 
-function recordToolEvent(
-  telemetry: AgyTelemetry,
-  event: AgyJsonEvent,
-  activeConversationId?: string,
-): void {
-  const kind = toolEventKindOf(event)
-  if (kind === undefined) return
-  telemetry.toolEventCount += 1
-  telemetry.toolEventKind ??= kind
-  telemetry.toolEventStreamIndex = telemetry.eventCount
-  telemetry.toolEventDiagnostic = toolEventDiagnosticOf(event, activeConversationId)
-}
 
 function canonicalWorkspaceRoot(value: string | undefined): string | undefined {
   const selected = value?.trim()
@@ -911,9 +614,9 @@ function firstNumber(record: Record<string, unknown>, keys: readonly string[]): 
 export function mapAgyUsage(raw: Record<string, unknown>): TokenUsage {
   const input = firstNumber(raw, ['inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens'])
   const output = firstNumber(raw, ['outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens'])
-  const cacheRead = firstNumber(raw, ['cacheReadTokens', 'cache_read_tokens', 'cacheReadInputTokens'])
-  const cacheWrite = firstNumber(raw, ['cacheWriteTokens', 'cache_write_tokens', 'cacheCreationInputTokens'])
-  const reasoning = firstNumber(raw, ['reasoningTokens', 'reasoning_tokens', 'thinkingTokens', 'thinking_tokens'])
+  const cacheRead = firstNumber(raw, ['cacheReadTokens', 'cache_read_tokens', 'cacheReadInputTokens', 'cachedReadTokens'])
+  const cacheWrite = firstNumber(raw, ['cacheWriteTokens', 'cache_write_tokens', 'cacheCreationInputTokens', 'cachedWriteTokens'])
+  const reasoning = firstNumber(raw, ['reasoningTokens', 'reasoning_tokens', 'thinkingTokens', 'thinking_tokens', 'thoughtTokens'])
   const total = firstNumber(raw, ['totalTokens', 'total_tokens'])
 
   // AGY 1.1.13 exposes totalTokens in the observed result. Preserve that
@@ -985,35 +688,13 @@ function asLlmError(error: unknown): LlmError {
   if (error instanceof AgyImageBridgeError) {
     return new LlmError(error.message, error.code, { cause: error })
   }
-  if (error instanceof AgyParserError) {
-    return new LlmError(`AGY stream-json parse failed at line ${error.lineNumber}`, 'AGY_PARSE', { cause: error })
+  if (error instanceof AcpClientError) {
+    const code = error.code === 'REQUEST_TIMEOUT' ? 'TIMEOUT' : 'AGY_PROCESS'
+    return new LlmError(error.message, code, { cause: error })
   }
-  if (error instanceof AgyQueueError) {
-    return new LlmError(error.message, error.code, { cause: error })
-  }
-  if (error instanceof PersistentTransportError) {
-    if (error.code === 'TIMEOUT') {
-      return new LlmError(error.message, 'TIMEOUT', { cause: error })
-    }
-    if (error.code === 'WORKER_ERROR') {
-      // AGY's own failure text, carried in the result frame. The one-shot path
-      // classifies the same text (see classifyAgyFailure on AGY_STATUS) so a
-      // proxy-cut stream becomes TRANSPORT and the host retries it; without
-      // that step the identical flake surfaces as an unknown code the host
-      // refuses to retry. Classification keeps the loud failures loud: an AUTH,
-      // quota or context-window error inside this frame still maps to its own
-      // non-retryable code instead of being retried five times.
-      const code = classifyAgyFailure(error.message, 'AGY_WORKER_ERROR')
-      return new LlmError(
-        error.message,
-        code,
-        {
-          cause: error,
-          ...agyRetryAfterOptions(error.message, code, Date.now()),
-        },
-      )
-    }
-    return new LlmError(error.message, `AGY_${error.code}`, { cause: error })
+  if (error instanceof Error && error.name === 'AbortError') return abortError()
+  if (error instanceof Error && (error as Error & { code?: string }).code === 'OUTPUT_LIMIT') {
+    return new LlmError('AGY output exceeded the configured byte limit', 'AGY_OUTPUT_LIMIT', { cause: error })
   }
   if (error instanceof AgyProcessError) {
     return new LlmError(
@@ -1385,6 +1066,44 @@ function isSideChannelRequest(
 }
 
 /** DSH text-only adapter backed by the locally authenticated AGY CLI. */
+type ProtocolRepairHint = Pick<
+  ToolProtocolArgumentDiagnostic,
+  'toolName' | 'issue' | 'missingRequiredKeys'
+>
+
+// [B5-extract] start: ACP session/update -> LlmChunk 的最小映射。B5 把整段抽到
+// src/acp/updates.ts，并在这之上补 toolCallId 去重与 status 单调（AC5.2）。
+function clampLabel(value: string, max: number): string {
+  const oneLine = value.replace(/\s+/g, ' ').trim()
+  return oneLine.length <= max ? oneLine : oneLine.slice(0, max) + '…'
+}
+
+function acpTextOf(update: AcpSessionUpdate): string | undefined {
+  if (update.sessionUpdate !== 'agent_message_chunk') return undefined
+  const content = update.content
+  if (!isRecord(content) || content.type !== 'text') return undefined
+  return typeof content.text === 'string' ? content.text : undefined
+}
+
+function acpThoughtOf(update: AcpSessionUpdate): string | undefined {
+  if (update.sessionUpdate !== 'agent_thought_chunk') return undefined
+  const content = update.content
+  if (!isRecord(content) || content.type !== 'text') return undefined
+  return typeof content.text === 'string' ? content.text : undefined
+}
+
+function acpToolProgressLine(update: AcpSessionUpdate): string | undefined {
+  if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return undefined
+  const status = typeof update.status === 'string' ? update.status : undefined
+  const title = typeof update.title === 'string' && update.title.length > 0
+    ? update.title
+    : typeof update.kind === 'string' && update.kind.length > 0 ? update.kind : 'tool'
+  const marker = status === 'failed' ? '❌' : status === 'completed' ? '✅' : '🛠️'
+  const suffix = status === undefined ? '' : ' [' + status + ']'
+  return marker + ' ' + clampLabel(title, 100) + suffix + '\n'
+}
+// [B5-extract] end
+
 export class AgyAdapter extends LlmAdapter {
   private readonly model: string
   private readonly models: readonly ModelConfig[]
@@ -1403,7 +1122,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly timeoutMs: number | undefined
   private readonly idleTimeoutMs: number | undefined
   private readonly stdinMode: AgyStdinMode
-  private readonly run: AgyProcessRunner
+  private readonly acpTurn: AcpTurn
   private readonly sessionMode: 'resume' | 'full'
   private readonly sessions: SessionRegistry
   private readonly minimumAgyVersion: string
@@ -1425,7 +1144,6 @@ export class AgyAdapter extends LlmAdapter {
   private readonly persistentIdleTtlMs: number
   private readonly persistentReadyTimeoutMs: number
   private readonly persistentFallback: PersistentFallbackMode
-  private readonly persistentTransport: PersistentTransportLike | undefined
   private readonly imageInput: 'off' | 'experimental'
   private readonly agentCanViewFile: boolean
   private readonly resolveAttachmentStore: () => AgyImageAttachmentStore | undefined
@@ -1475,7 +1193,6 @@ export class AgyAdapter extends LlmAdapter {
     this.idleTimeoutMs = envIdleTimeout === undefined ? positiveOrUndefined(config.idleTimeoutMs) : positiveOrUndefined(envIdleTimeout)
     this.toolActivityGate = dependencies.toolActivityGate ?? createToolActivityGate()
     this.stdinMode = config.stdinMode ?? 'hold'
-    this.run = dependencies.runAgyProcess ?? runAgyProcess
     this.sessionMode = config.sessionMode === 'resume' ? 'resume' : 'full'
     this.sessions = dependencies.sessionRegistry ?? new SessionRegistry()
     this.minimumAgyVersion = config.minimumAgyVersion?.trim() || DEFAULT_MINIMUM_AGY_VERSION
@@ -1554,35 +1271,12 @@ export class AgyAdapter extends LlmAdapter {
         maxOutputBytes: this.maxOutputBytes,
         ...(dependencies.runModelDiscovery === undefined ? {} : { runCommand: dependencies.runModelDiscovery }),
       })
-    // Persistent transport is opt-in; one-shot remains default. It is created only when transport:persistent.
-    // Route args (--agent/--model/--effort/--conversation) are NOT fixed here:
-    // AGY reads them at process start, and the route varies per request (the
-    // user can switch model inside one session). Each request supplies its own
-    // route and the pool keys workers by it. See PersistentTransportRequest.
-    this.persistentTransport = this.transport !== 'persistent' ? undefined : (dependencies.persistentTransport ?? new ExperimentalAgyTransport({
+    // ACP is the only transport: each turn spawns `agy acp --stdio`, runs
+    // initialize + session/new (or session/resume), then session/prompt.
+    // Route args are per-turn (see AcpTurnRequest); the executable is fixed.
+    this.acpTurn = dependencies.acpTurn ?? createAcpTurn({
       executable: resolveAgyExecutable(this.agyPath),
-      args: [
-        '-p', '',
-        '--input-format', 'stream-json',
-        '--output-format', 'stream-json',
-        // workspaceRoot is cwd for persistent worker, not an arg
-        ...(this.disableSlashCommands ? ['--disable-slash-commands'] : []),
-      ],
-      // dsh-owned pins the worker cwd to the hook gate sandbox so the default
-      // agent loads the gate's hooks.json/AGENTS.md/skills.json.
-      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
-        ? { cwd: this.sandboxDir }
-        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
-      // Without this the transport falls back to its own 120s inactivity
-      // default (persistent-transport.ts DEFAULT_REQUEST_TIMEOUT_MS): the
-      // persistent path would then cut a silent-but-healthy turn long before
-      // the configured budget. 0 keeps its idle clock off with the budget off.
-      defaultRequestTimeoutMs: this.idleTimeoutMs ?? 0,
-      idleTtlMs: this.persistentIdleTtlMs,
-      readyTimeoutMs: this.persistentReadyTimeoutMs,
-      maxFrameBytes: this.inputFrameLimitBytes,
-      maxWorkers: config.maxConcurrent ?? 4,
-    }))
+    })
   }
 
   private prepareHookGateSandbox(): AgyHookGateSandbox | undefined {
@@ -1787,240 +1481,195 @@ export class AgyAdapter extends LlmAdapter {
   }
 
 
-  private shouldUsePersistent(
+  /**
+   * One ACP turn: initialize + `session/new` (or `session/resume` when this
+   * session already owns an AGY conversation) then `session/prompt`, turning
+   * `session/update` notifications into the host chunk stream as they arrive.
+   */
+  private async *streamAcpAttempt(
     options: GenerateOptions,
     sessionKey: string | undefined,
-    dshContextSnapshot: DshContextSnapshot | undefined,
-    toolSchemaCount: number,
-    hasImage: boolean,
-    mcpToolsEnabled = false,
-  ): boolean {
-    if (this.transport !== 'persistent' || this.persistentTransport === undefined) return false
-    if (sessionKey === undefined) return false
-    if ((options.purpose as string) === 'compaction' || (options.purpose as string) === 'sessionTitle' || (options.purpose as string) === 'session-title') return false
-    if (hasImage) return false
-    // The AGY main-agent wrapper can emit send_message before a DSH-owned
-    // tool turn reaches its final result. Keep these turns on one-shot so the
-    // carrier can be captured and the tainted process can be terminated
-    // deterministically; persistent remains available for text-only turns.
-    // That reasoning is specific to the prompt-embedded tool protocol: under
-    // the MCP bridge no carrier exists (the tool catalogue travels out of
-    // band), so there is nothing to capture and nothing to terminate early.
-    if (!mcpToolsEnabled && this.toolPolicy === 'dsh-owned' && toolSchemaCount > 0) return false
-    if (toolSchemaCount > 0 && dshContextSnapshot?.state !== 'ready') return false
-    return true
-  }
-
-  private async *streamPersistentAttempt(
-    options: GenerateOptions,
-    sessionKey: string,
+    requestedConversationId: string | undefined,
     telemetry: AgyTelemetry,
     route: EffectiveAgyRoute,
     prepared: PreparedAgyPrompts,
     toolProtocol: StructuredToolProtocol | undefined,
     dshContextSnapshot: DshContextSnapshot | undefined,
     protocolRepair: boolean,
-    protocolRepairHint: Pick<
-      ToolProtocolArgumentDiagnostic,
-      'toolName' | 'issue' | 'missingRequiredKeys'
-    > | undefined,
+    protocolRepairHint: ProtocolRepairHint | undefined,
     protocolRepairReason: ToolProtocolRepairReason | undefined,
-    mcpToolsEnabled = false,
-    skipToolResults = false,
-    idleControl: IdleControlBinding | undefined = undefined,
+    useToolBridge: boolean,
+    skipToolResults: boolean,
+    idleControl: IdleControlBinding | undefined,
   ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
-    if (toolProtocol !== undefined && (
-      dshContextSnapshot?.state !== 'ready'
-      || dshContextSnapshot.sessionState !== 'trusted'
-      || dshContextSnapshot.workspaceState !== 'trusted'
-    )) {
-      throw new DshContextError(DSH_CONTEXT_UNAVAILABLE_CODE)
+    if (toolProtocol !== undefined
+      && (dshContextSnapshot?.state !== 'ready'
+        || dshContextSnapshot.sessionState !== 'trusted'
+        || dshContextSnapshot.workspaceState !== 'trusted')) {
+      throw new LlmError(
+        'AGY DSH context is not trusted; refusing a tool turn',
+        DSH_CONTEXT_UNAVAILABLE_CODE,
+      )
     }
-    telemetry.processAttemptCount += 1
-    const mappedConversationId = this.sessions.get(sessionKey)?.conversationId
-    const hasConversation = mappedConversationId !== undefined
+    const hasConversation = requestedConversationId !== undefined
     const basePrompt = hasConversation
       ? (prepared.turnPrompt ?? serializeAgyTurnPrompt(options, { skipToolResults }))
       : prepared.fullPrompt
     const emptyResponseHint = this.takeEmptyResponseHint(sessionKey)
-    const prompt = this.preparePrompt(emptyResponseHint === undefined ? basePrompt : `${basePrompt}\n\n${emptyResponseHint}`, toolProtocol, protocolRepair, protocolRepairHint, protocolRepairReason, telemetry)
-    // Persistent worker is session-affine, single active turn, reuse AGY conversation
+    const prompt = this.preparePrompt(
+      emptyResponseHint === undefined ? basePrompt : basePrompt + '\n\n' + emptyResponseHint,
+      toolProtocol,
+      protocolRepair,
+      protocolRepairHint,
+      protocolRepairReason,
+      telemetry,
+    )
     telemetry.dispatch = 'persistent'
     const dispatchStartedAt = Date.now()
-    // Stream-chunk shape: the host renders each delta as it arrives, so the
-    // persistent worker must be consumed with an event callback and an async
-    // queue, exactly like the one-shot path. Waiting for `request()` to resolve
-    // would buffer the whole turn and show nothing until it finished.
-    const queue = new AsyncQueue<AgyJsonEvent>()
-    let persistentRequest: Promise<PersistentTransportResult> | undefined
-    const requestPromise = this.persistentTransport!.request({
-      sessionId: sessionKey,
-      text: prompt,
-      // The worker is seeded with the conversation, so an incremental prompt
-      // can never land in a fresh AGY conversation. A worker that comes up
-      // with a different id rejects the request instead of answering without
-      // context, and the caller resends the full DSH history.
-      ...(hasConversation ? { conversation: mappedConversationId } : {}),
-      agent: route.agent,
+    const queue = new AsyncQueue<AcpSessionUpdate>()
+    const sanitiserAbort = () => {
+      abortedMidTurn = true
+    }
+    let abortedMidTurn = false
+    options.signal?.addEventListener('abort', sanitiserAbort)
+    const turnPromise = this.acpTurn({
+      prompt,
+      ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
+      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
+        ? { cwd: this.sandboxDir }
+        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
+      ...(() => {
+        // The image bridge stages pixels under per-turn and cache directories;
+        // the ACP turn must be able to read them, exactly as the retired
+        // --add-dir flags used to allow.
+        const dirs = [
+          ...(this.addDirs ?? []),
+          ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
+          ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
+        ]
+        return dirs.length === 0 ? {} : { addDirs: [...new Set(dirs)] }
+      })(),
       model: route.model,
+      ...(this.mode === undefined ? {} : { mode: this.mode }),
       ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-      ...(persistentExtraArgsOf(this.mode, this.disableSlashCommands).length === 0
-        ? {}
-        : { extraArgs: persistentExtraArgsOf(this.mode, this.disableSlashCommands) }),
       ...(this.timeoutMs === undefined ? {} : { timeoutMs: this.timeoutMs }),
       ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
-      ...(idleControl === undefined ? {} : { idleControl }),
-      maxOutputBytes: this.maxOutputBytes,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
-      onEvent: payload => {
-        const r = payload as Record<string, unknown>
-        const ev = r.event as string | undefined
-        if (ev === 'step_update') {
-          const su = r.step_update as Record<string, unknown> | undefined
-          queue.push({
-            event: 'step_update',
-            ...(su === undefined ? {} : { step_update: su }),
-          } as AgyJsonEvent)
-        } else if (ev === 'result') {
-          const res = r.result as Record<string, unknown> | undefined
-          queue.push({
-            event: 'result',
-            ...(res === undefined ? {} : { result: res }),
-          } as AgyJsonEvent)
-        }
+      onUpdate: update => queue.push(update),
+    })
+    turnPromise.then(
+      result => {
+        telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
+        queue.end()
+        return result
       },
-    })
-    persistentRequest = requestPromise.then(result => {
-      telemetry.firstEventMs = result.firstEventMs
-      queue.end()
-      return result
-    }, error => {
-      queue.fail(error)
-      throw error
-    })
-    let blockStarted = false
-    // Narration reaches the host only after the sanitizer: the harness'
-    // orchestration tags and the transport's cancellation string are AGY's
-    // bookkeeping, never part of the answer.
+      error => {
+        queue.fail(error)
+        throw error
+      },
+    ).catch(() => {})
+
     const sanitizer = createOutputSanitizer()
     let rawModelText = ''
-    const markSanitizerAborted = (): void => sanitizer.markAborted()
-    options.signal?.addEventListener('abort', markSanitizerAborted, { once: true })
-    let finalResponse: string | undefined
-    let finalStatus: string | undefined
-    let finalErrorDetail: string | undefined
-    // AGY's own reason when the turn failed. Kept apart from `finalErrorDetail`
-    // because a failed turn can also carry a placeholder under `response`
-    // ("(no content)"), and delivering a placeholder as the answer is worse
-    // than delivering the partial text already streamed.
-    let lastResultError: string | undefined
-    let latestStepUsage: Record<string, unknown> | undefined
-    let cumulativeUsageRaw: Record<string, unknown> | undefined
-    // One consolidated reasoning block records the bridged tool steps, so the
-    // transcript shows what AGY did without the host replaying any of it.
-    let mcpStepsOpen = false
-    let mcpStepsText = ''
-    let mcpStepCount = 0
-    let mcpBannerEmitted = false
     let modelText = ''
+    let blockStarted = false
+    let reasoningOpen = false
+    let reasoningText = ''
+    let stepCount = 0
+    let turn: AcpTurnResult | undefined
     try {
-      for await (const event of queue) {
-        const r = event as unknown as Record<string, unknown>
-        const ev = r.event as string | undefined
-        if (ev === 'step_update') {
-          const su = r.step_update as Record<string, unknown> | undefined
-          const usage = su?.usage as Record<string, unknown> | undefined
-          const convId = su?.conversation_id as string | undefined
-          if (convId !== undefined) {
-            telemetry.conversationId = convId
-            this.sessions.set(sessionKey, convId)
-          }
-          if (usage !== undefined) latestStepUsage = usage
-          telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
-          telemetry.eventCount += 1
-          telemetry.eventCategoryCounts[eventCategoryOf(event)] += 1
-          recordToolEvent(telemetry, event)
-          const internalToolError = dshOwnedToolEventError(event, toolProtocol)
-          if (internalToolError !== undefined) throw internalToolError
-        } else if (ev === 'result') {
-          const res = r.result as Record<string, unknown> | undefined
-          const convId = res?.conversation_id as string | undefined
-          if (convId !== undefined) {
-            telemetry.conversationId = convId
-            this.sessions.set(sessionKey, convId)
-          }
-          finalResponse = typeof res?.response === 'string' ? res.response as string : undefined
-          finalStatus = typeof res?.status === 'string' ? res.status as string : undefined
-          finalErrorDetail = typeof res?.error === 'string' ? res.error as string : undefined
-          lastResultError = finalErrorDetail
-          telemetry.finalStatus = finalStatus
-          telemetry.finalResultRaw ??= finalResultRawOf(event)
-          telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
-          telemetry.eventCount += 1
-          telemetry.eventCategoryCounts[eventCategoryOf(event)] += 1
-          cumulativeUsageRaw = res?.usage as Record<string, unknown> | undefined
-        }
-        if (ev === 'step_update' && mcpToolsEnabled) {
-          const step = mcpToolStepOf(event)
-          if (step !== undefined) {
-            const state = stepStateOf(event)
-            if (state === 'DONE' || state === 'ERROR') {
-              telemetry.toolCallCount += 1
-              telemetry.bridgeOutcome = 'mcp-tools'
-              if (!mcpStepsOpen) {
-                mcpStepsOpen = true
-                yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-              }
-              if (!mcpBannerEmitted) {
-                mcpBannerEmitted = true
-                mcpStepsText += reasoningBanner()
-                yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-              }
-              const line = mcpStepProcessLine(step, state)
-              mcpStepsText += line
-              mcpStepCount += 1
-              yield { type: 'reasoning-delta', index: 1, text: line }
-            }
-            continue
-          }
-        }
-        const raw = toolProtocol === undefined ? textDeltaOf(event) : undefined
-        if (raw !== undefined && raw.length > 0) {
+      for await (const update of queue) {
+        telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
+        telemetry.eventCount += 1
+        telemetry.eventCategoryCounts[update.sessionUpdate]
+          = (telemetry.eventCategoryCounts[update.sessionUpdate] ?? 0) + 1
+        const text = acpTextOf(update)
+        if (text !== undefined && text.length > 0) {
+          rawModelText += text
+          // A tool-protocol turn streams the envelope JSON itself: it is not
+          // visible answer text, so it is consumed whole at the end instead.
+          if (toolProtocol !== undefined) continue
           telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
           if (!blockStarted) {
             blockStarted = true
             yield { type: 'block-start', index: 0, blockType: 'text' }
           }
-          rawModelText += raw
-          for (const clean of sanitizer.push(raw)) {
+          for (const clean of sanitizer.push(text)) {
             modelText += clean
             yield { type: 'text-delta', index: 0, text: clean }
           }
+          continue
+        }
+        const thought = acpThoughtOf(update)
+        if (thought !== undefined && thought.length > 0) {
+          if (!reasoningOpen) {
+            reasoningOpen = true
+            yield { type: 'block-start', index: 1, blockType: 'reasoning' }
+            reasoningText += reasoningBanner()
+            yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
+          }
+          reasoningText += thought
+          yield { type: 'reasoning-delta', index: 1, text: thought }
+          continue
+        }
+        const progress = acpToolProgressLine(update)
+        if (progress !== undefined) {
+          if (!reasoningOpen) {
+            reasoningOpen = true
+            yield { type: 'block-start', index: 1, blockType: 'reasoning' }
+            reasoningText += reasoningBanner()
+            yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
+          }
+          stepCount += 1
+          telemetry.toolCallCount += 1
+          telemetry.bridgeOutcome = 'mcp-tools'
+          reasoningText += progress
+          yield { type: 'reasoning-delta', index: 1, text: progress }
         }
       }
-      await persistentRequest
+      turn = await turnPromise
     } catch (error) {
       if (asLlmError(error).code === 'ABORTED') sanitizer.markAborted()
       if (modelText.trim().length > 0) {
         telemetry.partialAnswerDelivered = true
-        lastResultError = error instanceof Error ? error.message : String(error)
-        finalStatus = "ERROR"
+        telemetry.finalStatus = 'ERROR'
       } else {
         throw error
       }
     } finally {
-      options.signal?.removeEventListener('abort', markSanitizerAborted)
+      options.signal?.removeEventListener('abort', sanitiserAbort)
       queue.end()
-      persistentRequest?.catch(() => undefined)
+      turnPromise.catch(() => undefined)
     }
-    const mcpCloseLine = mcpStepCount > 0 ? reasoningCloseLine(mcpStepCount) : ''
-    mcpStepsText = `${mcpStepsText}${mcpCloseLine}`
-    const attemptUsage = latestStepUsage === undefined ? undefined : mapAgyUsage(latestStepUsage)
+    void abortedMidTurn
+    if (turn !== undefined) {
+      telemetry.conversationId = turn.sessionId
+      telemetry.finalStatus = turn.stopReason
+    }
+    if (stepCount > 0) {
+      reasoningText += reasoningCloseLine(stepCount)
+      yield { type: 'reasoning-delta', index: 1, text: reasoningCloseLine(stepCount) }
+    }
+    const attemptUsage = turn?.usage === undefined
+      ? undefined
+      : mapAgyUsage(turn.usage as unknown as Record<string, unknown>)
     if (attemptUsage !== undefined) recordStepUsageTelemetry(telemetry, attemptUsage)
-    recordCumulativeUsageTelemetry(telemetry, cumulativeUsageRaw)
+    if (turn?.usage !== undefined) {
+      recordCumulativeUsageTelemetry(telemetry, turn.usage as unknown as Record<string, unknown>)
+    }
+    const stopReason = turn?.stopReason
+    const failedTurn = stopReason !== undefined && stopReason !== 'end_turn'
     if (toolProtocol !== undefined) {
+      for (const clean of sanitizer.flush()) {
+        if (clean.length === 0) continue
+        modelText += clean
+      }
+      const finalResponse = rawModelText.trim().length === 0 ? undefined : rawModelText
       if (finalResponse === undefined) {
-        throw new ToolProtocolError(TOOL_PROTOCOL_RESPONSE_INVALID_CODE, 'missing final response')
+        throw new ToolProtocolError(
+          TOOL_PROTOCOL_RESPONSE_INVALID_CODE,
+          'missing final response',
+        )
       }
       let envelope: ReturnType<typeof parseStructuredEnvelope>
       try {
@@ -2042,13 +1691,13 @@ export class AgyAdapter extends LlmAdapter {
       }
       if (envelope.kind === 'message') {
         telemetry.bridgeOutcome = 'dsh-message'
-        // An empty envelope message is a turn with nothing to say: emit no text
-        // block rather than a blank one (a blank assistant message makes the
-        // host refuse `session/follow` for the whole session).
         if (envelope.content.length > 0) {
           yield { type: 'block-start', index: 0, blockType: 'text' }
           yield { type: 'text-delta', index: 0, text: envelope.content }
           yield { type: 'block-end', index: 0, block: { type: 'text', text: envelope.content } }
+        }
+        if (reasoningOpen) {
+          yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
         }
         if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -2061,52 +1710,23 @@ export class AgyAdapter extends LlmAdapter {
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
       yield { type: 'tool-call-delta', index: 0, id: callId, name: envelope.name, argumentsDelta: argumentsJson }
       yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: callId, name: envelope.name, arguments: argumentsJson } }
+      if (reasoningOpen) {
+        yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
+      }
       if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return { retryWithFullPrompt: false }
     }
-    // Text-only: already yielded deltas, need to close block and finish.
-    // `result.response` is the authoritative full answer; when no delta was
-    // streamed (AGY spent the turn on tool steps and only summarised at the
-    // end) emit it as the answer. Nothing to emit for a tool-only step: its
-    // tool-call block is the whole record, and a blank text block would land in
-    // the transcript as an empty assistant message (see the one-shot path).
-    // A failed turn's `response` is a placeholder ("(no content)"): when real
-    // text already streamed, keep that text and park AGY's reason as a
-    // reasoning annotation; otherwise fail the turn exactly like one-shot —
-    // delivering the placeholder as the answer is worse than either.
-    const streamedPartialAnswer = (
-      (finalStatus !== undefined && !isSuccessStatus(finalStatus))
-      || lastResultError !== undefined
-    ) && modelText.trim().length > 0
-    if (finalStatus !== undefined && !isSuccessStatus(finalStatus) && !streamedPartialAnswer) {
-      const detail = [finalStatus, finalErrorDetail].filter(value => value !== undefined).join(' ')
-      const code = classifyAgyFailure(detail, 'AGY_STATUS')
+    const streamedPartialAnswer = failedTurn && modelText.trim().length > 0
+    if (failedTurn && !streamedPartialAnswer) {
+      const code = classifyAgyFailure(String(stopReason), 'AGY_STATUS')
       throw new LlmError(
-        safeAgyFailureMessage(`AGY returned status ${finalStatus}`, detail),
+        safeAgyFailureMessage(`AGY returned status ${stopReason}`, String(stopReason)),
         code,
-        agyRetryAfterOptions(detail, code, Date.now()),
+        agyRetryAfterOptions(String(stopReason), code, Date.now()),
       )
     }
     if (streamedPartialAnswer) telemetry.partialAnswerDelivered = true
-    const appendFinalResponse = !streamedPartialAnswer && finalResponse !== undefined && finalResponse.trim().length > 0
-    if (appendFinalResponse && finalResponse !== undefined) {
-      const suffix = rawModelText.length === 0
-        ? finalResponse
-        : finalResponse.startsWith(rawModelText) ? finalResponse.slice(rawModelText.length) : ''
-      if (suffix.length > 0) {
-        if (!blockStarted) {
-          blockStarted = true
-          yield { type: 'block-start', index: 0, blockType: 'text' }
-        }
-        for (const clean of sanitizer.push(suffix)) {
-          modelText += clean
-          yield { type: 'text-delta', index: 0, text: clean }
-        }
-      }
-    }
-    // Whatever the sanitizer still holds (an unterminated harness block, a
-    // phrase cut off by the end of the turn) goes out before the block closes.
     for (const clean of sanitizer.flush()) {
       if (clean.length === 0) continue
       if (!blockStarted) {
@@ -2120,39 +1740,32 @@ export class AgyAdapter extends LlmAdapter {
       yield { type: 'block-end', index: 0, block: { type: 'text', text: modelText } }
     }
     if (streamedPartialAnswer) {
-      const reason = (lastResultError ?? finalErrorDetail ?? 'AGY reported status ERROR').trim()
-      const line = `[agy finished with error] ${reason}\n\n`
-      if (!mcpStepsOpen) {
-        mcpStepsOpen = true
+      const line = `[agy finished with error] ${stopReason}` + '\n\n'
+      if (!reasoningOpen) {
+        reasoningOpen = true
         yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-      }
-      if (!mcpBannerEmitted) {
-        mcpBannerEmitted = true
-        mcpStepsText += reasoningBanner()
+        reasoningText += reasoningBanner()
         yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
       }
-      mcpStepsText += line
+      reasoningText += line
       yield { type: 'reasoning-delta', index: 1, text: line }
     }
-    if (mcpStepsOpen) {
-      if (mcpCloseLine !== '') {
-        yield { type: 'reasoning-delta', index: 1, text: mcpCloseLine }
-      }
-      yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: mcpStepsText } }
-    } else if (!blockStarted && telemetry.toolCallCount === 0) {
-      // Same invariant as the one-shot path: a text-only turn that produced
-      // nothing is a failure the host can retry, never a silent success.
+    if (reasoningOpen) {
+      yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
+    }
+    if (!blockStarted && stepCount === 0 && telemetry.partialAnswerDelivered !== true) {
       this.markEmptyResponse(sessionKey)
-      throw new LlmError('AGY completed without a text response', EMPTY_RESPONSE_CODE)
+      throw new LlmError(
+        'AGY completed without a text response',
+        EMPTY_RESPONSE_CODE,
+      )
     }
     if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
     yield { type: 'finish', reason: { kind: 'stop' } }
     return { retryWithFullPrompt: false }
   }
 
-    private async effectiveModels(): Promise<readonly ModelConfig[]> {
-    // No manual hide list exists any more: the catalog is whatever the merge of
-    // configured + discovered yields, so a new discovered id is usable at once.
+  private async effectiveModels(): Promise<readonly ModelConfig[]> {
     if (this.discovery === undefined) {
       const { visible } = resolveModelCatalog(this.models, [], readDefaultEffortOverride())
       this.currentModels = visible
@@ -2160,7 +1773,6 @@ export class AgyAdapter extends LlmAdapter {
       return this.currentModels
     }
     const result = await this.discovery.discover(this.models)
-    // result.models already normalized to base via mergeModelCatalog
     const { visible } = resolveModelCatalog(this.models, result.models, readDefaultEffortOverride())
     this.currentModels = visible
     this.modelDiscoveryResult = { ...result, models: visible }
@@ -2334,11 +1946,7 @@ export class AgyAdapter extends LlmAdapter {
       truncatedToolResultCount: undefined,
       historyCompacted: false,
       omittedMessageCount: 0,
-      toolEventKind: undefined,
-      toolEventStreamIndex: undefined,
-      toolEventDiagnostic: undefined,
       carrierAbortExpected: false,
-      carrierValidation: undefined,
       protocolRepairAttempts: 0,
       protocolRepairReason: undefined,
       protocolFailureDetail: undefined,
@@ -2352,7 +1960,7 @@ export class AgyAdapter extends LlmAdapter {
       eventCount: 0,
       toolEventCount: 0,
       permissionEventCount: 0,
-      eventCategoryCounts: emptyAgyEventCategoryCounts(),
+      eventCategoryCounts: {},
       dispatch: undefined,
       firstEventMs: undefined,
       firstTextMs: undefined,
@@ -2450,116 +2058,23 @@ export class AgyAdapter extends LlmAdapter {
       releaseProcess = await this.limiter.acquire(options.signal)
       telemetry.queueWaitMs = Date.now() - queueStartedAt
 
-      // V8-M2 persistent dispatch: one Session one worker, before-accept fallback
-      if (this.shouldUsePersistent(
-        options,
-        sessionKey,
-        dshContextSnapshot,
-        toolSchemaCount,
-        prepared.turnHasImages,
-        useToolBridge,
-      )) {
-        let persistentRepairAttempts = 0
-        let persistentProtocolRepair = false
-      let persistentProtocolRepairHint: Pick<
-          ToolProtocolArgumentDiagnostic,
-        'toolName' | 'issue' | 'missingRequiredKeys'
-      > | undefined
-        let persistentProtocolRepairReason: ToolProtocolRepairReason | undefined
-        while (true) {
-          try {
-            telemetry.attempt = persistentRepairAttempts + 1
-            const outcome = yield* this.streamPersistentAttempt(
-              options,
-              sessionKey!,
-              telemetry,
-              route,
-              prepared,
-              toolProtocol,
-              dshContextSnapshot,
-              persistentProtocolRepair,
-              persistentProtocolRepairHint,
-              persistentProtocolRepairReason,
-              useToolBridge,
-              cancelledBinding,
-              idleControl,
-            )
-            persistentProtocolRepair = false
-            persistentProtocolRepairHint = undefined
-            persistentProtocolRepairReason = undefined
-            if (!outcome.retryWithFullPrompt) {
-              // Success: the AGY conversation now holds exactly this turn's DSH
-              // history, so the fingerprint chain advances to this request.
-              if (sessionKey !== undefined && options.purpose === undefined && telemetry.conversationId !== undefined && telemetry.carrierAbortExpected !== true) {
-                this.sessions.set(sessionKey, telemetry.conversationId, fingerprintAfterTurn(options))
-              }
-              telemetry.durationMs = Date.now() - telemetry.startedAt
-              recordBridgeUnreachable(true)
-              emitAgyLog(this.logger, buildAgyLogRecord(telemetry, 'agy.request.completed'))
-              return
-            }
-            break
-          } catch (error) {
-            if (toolProtocol !== undefined
-              && isRepairableAgyRequestError(error)
-              && persistentRepairAttempts < this.toolProtocolRepairRetries) {
-              persistentRepairAttempts += 1
-              telemetry.protocolRepairAttempts += 1
-              persistentProtocolRepair = true
-              persistentProtocolRepairHint = protocolRepairHintOf(error)
-              persistentProtocolRepairReason = protocolRepairReasonOf(error)
-              if (persistentProtocolRepairReason !== undefined) telemetry.protocolRepairReason = persistentProtocolRepairReason
-              continue
-            }
-            const errorCode = error instanceof Error && (error as any).code !== undefined
-              ? String((error as any).code)
-              : undefined
-            if (errorCode === 'CONVERSATION_MISMATCH') {
-              // The stored AGY conversation is not the one a fresh worker came
-              // up with (stale id, evicted conversation, different route).
-              // This is raised at worker start, before any delta, so dropping the
-              // binding and falling through to the full-history one-shot turn
-              // costs one resend and cannot truncate a visible answer.
-              if (sessionKey !== undefined) this.sessions.delete(sessionKey)
-              telemetry.conversationMismatch = true
-              break
-            }
-            const beforeAccept = errorCode !== undefined
-              ? ['WORKER_START_FAILED','WORKER_LIMIT','DISPOSED','ABORTED','WORKER_STOPPED'].includes(errorCode)
-              : false
-            if (this.persistentFallback === 'before-accept' && beforeAccept) {
-              // fallback to one-shot, keep telemetry for retry
-              break
-            }
-            throw error
-          }
-        }
-      }
-
+      // One attempt path: every turn is an ACP turn. A stale conversation id
+      // is rejected at resume time (CONVERSATION_MISMATCH) before any delta,
+      // so dropping the binding and resending the full history is safe.
       let requestedConversationId = sessionKey === undefined || this.sessionMode === 'full'
         ? undefined
         : this.sessions.get(sessionKey)?.conversationId
-
-      if (telemetry.conversationMismatch === true) {
-        // A persistent worker could not continue the stored conversation; the
-        // binding is already dropped, so this turn runs one-shot from the full
-        // DSH history. Mark the mode so telemetry shows why it was resent.
-        telemetry.requestMode = 'full-fallback'
-        requestedConversationId = undefined
-      }
-
       let protocolRepairAttempts = 0
       let protocolRepair = false
-      let protocolRepairHint: Pick<
-        ToolProtocolArgumentDiagnostic,
-        'toolName' | 'issue' | 'missingRequiredKeys'
-      > | undefined
+      let protocolRepairHint: ProtocolRepairHint | undefined
       let protocolRepairReason: ToolProtocolRepairReason | undefined
-      for (let attempt = 0; attempt < 2 + this.toolProtocolRepairRetries; attempt += 1) {
-        telemetry.attempt = attempt + 1
+      let acpAttempt = 0
+      while (acpAttempt < 3 + this.toolProtocolRepairRetries) {
+        acpAttempt += 1
+        telemetry.attempt = acpAttempt
         let outcome: AttemptOutcome
         try {
-          outcome = yield* this.streamAttempt(
+          outcome = yield* this.streamAcpAttempt(
             options,
             sessionKey,
             requestedConversationId,
@@ -2579,6 +2094,13 @@ export class AgyAdapter extends LlmAdapter {
           protocolRepairHint = undefined
           protocolRepairReason = undefined
         } catch (error) {
+          if (errorCodeOf(error) === 'CONVERSATION_MISMATCH') {
+            if (sessionKey !== undefined) this.sessions.delete(sessionKey)
+            telemetry.conversationMismatch = true
+            telemetry.requestMode = 'full-fallback'
+            requestedConversationId = undefined
+            continue
+          }
           if (toolProtocol !== undefined
             && isRepairableAgyRequestError(error)
             && protocolRepairAttempts < this.toolProtocolRepairRetries) {
@@ -2650,471 +2172,5 @@ export class AgyAdapter extends LlmAdapter {
       releaseProcess?.()
       releaseSession?.()
     }
-  }
-
-  private async *streamAttempt(
-    options: GenerateOptions,
-    sessionKey: string | undefined,
-    requestedConversationId: string | undefined,
-    telemetry: AgyTelemetry,
-    route: EffectiveAgyRoute,
-    prepared: PreparedAgyPrompts,
-    toolProtocol: StructuredToolProtocol | undefined,
-    dshContextSnapshot: DshContextSnapshot | undefined,
-    protocolRepair: boolean,
-    protocolRepairHint: Pick<
-      ToolProtocolArgumentDiagnostic,
-      'toolName' | 'issue' | 'missingRequiredKeys'
-    > | undefined,
-    protocolRepairReason: ToolProtocolRepairReason | undefined,
-    mcpToolsEnabled = false,
-    skipToolResults = false,
-    idleControl: IdleControlBinding | undefined = undefined,
-  ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
-    if (toolProtocol !== undefined && (
-      dshContextSnapshot?.state !== 'ready'
-      || dshContextSnapshot.sessionState !== 'trusted'
-      || dshContextSnapshot.workspaceState !== 'trusted'
-    )) {
-      throw new DshContextError(DSH_CONTEXT_UNAVAILABLE_CODE)
-    }
-    telemetry.processAttemptCount += 1
-    const basePrompt = requestedConversationId === undefined
-      ? prepared.fullPrompt
-      : prepared.turnPrompt ?? serializeAgyTurnPrompt(options, { skipToolResults })
-    const emptyResponseHint = this.takeEmptyResponseHint(sessionKey)
-    const prompt = this.preparePrompt(emptyResponseHint === undefined ? basePrompt : `${basePrompt}\n\n${emptyResponseHint}`, toolProtocol, protocolRepair, protocolRepairHint, protocolRepairReason, telemetry)
-    const addDirs = [
-      ...(this.addDirs ?? []),
-      ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
-      ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
-    ]
-    // Image turns keep the default agent: the bridge only needs the staged
-    // directories in addDirs, and the staged-path event gate below decides what
-    // the model may open.
-    const turnHasImages = prepared.turnHasImages === true
-    const requestMode = this.mode
-    const requestDisableSlashCommands = this.disableSlashCommands
-    const queue = new AsyncQueue<AgyJsonEvent>()
-    const parser = new AgyStreamParser({ maxLineLength: this.maxEventLineLength })
-    // Narration reaches the host only after the sanitizer: the harness'
-    // orchestration tags and the transport's cancellation string are AGY's
-    // bookkeeping, never part of the answer.
-    const sanitizer = createOutputSanitizer()
-    let rawModelText = ''
-    const controller = new AbortController()
-    const forwardAbort = (): void => {
-      sanitizer.markAborted()
-      controller.abort()
-    }
-    options.signal?.addEventListener('abort', forwardAbort, { once: true })
-
-    let result: ProcessResult | undefined
-    let settled = false
-    const request: AgyRequest = {
-      prompt,
-      agent: route.agent,
-      model: route.model,
-      ...(this.timeoutMs === undefined ? {} : { timeoutMs: this.timeoutMs }),
-      ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
-      ...(idleControl === undefined ? {} : { idleControl }),
-      maxStdoutBytes: this.maxOutputBytes,
-      maxStderrBytes: this.maxOutputBytes,
-      maxInputFrameBytes: this.inputFrameLimitBytes,
-      stdinMode: this.stdinMode,
-      signal: controller.signal,
-      onStdoutLine: line => {
-        for (const event of parser.push(`${line}\n`)) queue.push(event)
-      },
-      ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
-      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-      ...(this.agyPath === undefined ? {} : { executable: this.agyPath }),
-      // dsh-owned pins cwd to the hook gate sandbox so the default agent loads
-      // the gate's hooks.json/AGENTS.md/skills.json.
-      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
-        ? { cwd: this.sandboxDir }
-        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
-      ...(addDirs.length === 0 ? {} : { addDirs }),
-      ...(requestMode === undefined ? {} : { mode: requestMode }),
-      ...(requestDisableSlashCommands === undefined ? {} : { disableSlashCommands: requestDisableSlashCommands }),
-    }
-    // Cold dispatch: the AGY process is spawned for this attempt, so the whole
-    // startup cost (spawn, auth, MCP handshake) shows up before the first event.
-    telemetry.dispatch = 'cold'
-    const dispatchStartedAt = Date.now()
-    const processPromise = this.run(request).then(processResultValue => {
-      result = processResultValue
-      telemetry.process = processResultValue
-      settled = true
-      for (const event of parser.end()) queue.push(event)
-      queue.end()
-    }).catch(error => {
-      settled = true
-      queue.fail(error)
-    })
-
-    let blockStarted = false
-    // One consolidated reasoning block (index 1) records the bridged tool steps
-    // and, when the turn was cut short, AGY's own reason for it. The block opens
-    // lazily so a turn with neither keeps its plain text-only shape.
-    let mcpStepsOpen = false
-    let mcpStepsText = ''
-    let mcpStepCount = 0
-    let mcpBannerEmitted = false
-    let modelText = ''
-    let resultSeen = false
-    let finalResponse: string | undefined
-    let finalStatus: string | undefined
-    let finalErrorDetail: string | undefined
-    // AGY's own reason when the turn failed. Kept apart from `finalErrorDetail`
-    // because a failed turn can also carry a placeholder under `response`
-    // ("(no content)"), and delivering a placeholder as the answer is worse
-    // than delivering the partial text already streamed.
-    let lastResultError: string | undefined
-    let latestStepUsage: Record<string, unknown> | undefined
-    let cumulativeUsageRaw: Record<string, unknown> | undefined
-    let conversationMismatch = false
-    let activeConversationId: string | undefined
-    let permissionRequested = false
-    let carrierResponseAccepted = false
-
-    try {
-      for await (const event of queue) {
-        if (carrierResponseAccepted) continue
-        telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
-        telemetry.eventCount += 1
-        telemetry.eventCategoryCounts[eventCategoryOf(event)] += 1
-        const observedConversationId = conversationIdOf(event)
-        if (observedConversationId !== undefined) {
-          activeConversationId = observedConversationId
-          telemetry.conversationId = observedConversationId
-          if (requestedConversationId !== undefined && observedConversationId !== requestedConversationId) {
-            conversationMismatch = true
-            controller.abort()
-          } else if (sessionKey !== undefined) {
-            this.sessions.set(sessionKey, observedConversationId)
-          }
-        }
-        recordToolEvent(telemetry, event, activeConversationId)
-        if (conversationMismatch) continue
-        if (toolProtocol !== undefined) {
-          const carrierResponse = dshOwnedCarrierResponseOf(
-            event,
-            toolProtocol,
-            activeConversationId,
-            telemetry,
-          )
-          if (carrierResponse !== undefined) {
-            carrierResponseAccepted = true
-            resultSeen = true
-            finalResponse = carrierResponse
-            finalStatus = 'SUCCESS'
-            telemetry.finalStatus = finalStatus
-            telemetry.bridgeOutcome = 'dsh-tool-call'
-            telemetry.carrierAbortExpected = true
-            // The wrapper conversation has just emitted an internal carrier.
-            // Do not resume that potentially tainted AGY session on the next
-            // DSH turn; the next request must start from the full DSH history.
-            if (sessionKey !== undefined) this.sessions.delete(sessionKey)
-            // No DSH service is attached to AGY's internal default_api in
-            // this mode. Stop the wrapper after capturing the validated
-            // envelope; runProcess maps this expected abort below.
-            controller.abort()
-            continue
-          }
-        }
-        const internalToolError = dshOwnedToolEventError(
-          event,
-          toolProtocol,
-          { prepared, turnHasImages },
-          mcpToolsEnabled,
-        )
-        if (internalToolError !== undefined) {
-          telemetry.bridgeOutcome = 'agy-internal-tool'
-          if (sessionKey !== undefined) this.sessions.delete(sessionKey)
-          controller.abort()
-          throw internalToolError
-        }
-        if (isPermissionEvent(event)) telemetry.permissionEventCount += 1
-        const errorDetail = errorDetailOf(event)
-        if (errorDetail !== undefined) finalErrorDetail = errorDetail
-        if (isPermissionEvent(event)) {
-          if (toolProtocol !== undefined) telemetry.bridgeOutcome = 'permission-required'
-          permissionRequested = true
-          controller.abort()
-          continue
-        }
-
-        if (mcpToolsEnabled) {
-          // Bridge mode keeps both channels live: AGY narrates through ordinary
-          // text deltas and every DSH tool call arrives as an MCP step. The step
-          // is recorded as a reasoning line, NOT as a DSH tool-call block. The
-          // bridge has already run the tool; advertising it again makes the host
-          // execute the block it just committed (`dsh-agent-loop` filters the
-          // committed message for `tool-call` blocks and runs `executeToolCalls`
-          // on them) — that replayed side effects, re-asked approval, and made
-          // AGY answer the same work a second time.
-          const step = mcpToolStepOf(event)
-          if (step !== undefined) {
-            const state = stepStateOf(event)
-            if (state === 'DONE' || state === 'ERROR') {
-              telemetry.toolCallCount += 1
-              telemetry.bridgeOutcome = 'mcp-tools'
-              if (!mcpStepsOpen) {
-                mcpStepsOpen = true
-                yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-              }
-              if (!mcpBannerEmitted) {
-                mcpBannerEmitted = true
-                mcpStepsText += reasoningBanner()
-                yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-              }
-              const line = mcpStepProcessLine(step, state)
-              mcpStepsText += line
-              mcpStepCount += 1
-              yield { type: 'reasoning-delta', index: 1, text: line }
-            }
-            // The MCP plumbing step carries no model text, but other step
-            // shapes (agent_response) do, so fall through to the text channel
-            // instead of skipping the event outright.
-            if (step !== undefined) continue
-          }
-        }
-
-        const raw = toolProtocol === undefined ? textDeltaOf(event) : undefined
-        if (raw !== undefined && raw.length > 0) {
-          telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
-          if (!blockStarted) {
-            blockStarted = true
-            yield { type: 'block-start', index: 0, blockType: 'text' }
-          }
-          rawModelText += raw
-          for (const clean of sanitizer.push(raw)) {
-            modelText += clean
-            yield { type: 'text-delta', index: 0, text: clean }
-          }
-        }
-
-        if (event.event === 'result') {
-          if (toolProtocol !== undefined && resultSeen) {
-            controller.abort()
-            throw new ToolProtocolError(TOOL_PROTOCOL_RESPONSE_INVALID_CODE, 'duplicate final response')
-          }
-          resultSeen = true
-          finalResponse = responseOf(event)
-          finalStatus = statusOf(event)
-          telemetry.finalStatus = finalStatus
-          cumulativeUsageRaw = usageOf(event)
-          // The `result` event can carry AGY's own failure detail under
-          // `error` (e.g. its AGY_ERROR trailer with `"retryable": true`).
-          // Without this, `finalErrorDetail` stays empty and a failed turn
-          // degrades to the detail-less `AGY returned status ERROR: ERROR`.
-          if (finalErrorDetail === undefined) {
-            const resultRecord = event.event === 'result' && isRecord(event.result) ? event.result : undefined
-            const resultError = typeof resultRecord?.error === 'string' ? (resultRecord.error as string) : undefined
-            if (resultError !== undefined && resultError.trim().length > 0) finalErrorDetail = resultError
-          }
-          lastResultError = finalErrorDetail
-          if (telemetry.finalResultRaw === undefined) telemetry.finalResultRaw = finalResultRawOf(event)
-        }
-        const usage = usageOf(event)
-        if (usage !== undefined && event.event === 'step_update') latestStepUsage = usage
-      }
-      await processPromise
-    } catch (error) {
-      const mapped = asLlmError(error)
-      if (mapped.code === 'ABORTED') sanitizer.markAborted()
-      throw mapped
-    } finally {
-      if (!settled) controller.abort()
-      await processPromise
-      options.signal?.removeEventListener('abort', forwardAbort)
-    }
-
-    const attemptUsage = latestStepUsage === undefined ? undefined : mapAgyUsage(latestStepUsage)
-    if (attemptUsage !== undefined) recordStepUsageTelemetry(telemetry, attemptUsage)
-    recordCumulativeUsageTelemetry(telemetry, cumulativeUsageRaw)
-
-    if (conversationMismatch) return { retryWithFullPrompt: true }
-    if (permissionRequested) {
-      if (toolProtocol !== undefined) telemetry.bridgeOutcome = 'permission-required'
-      throw new LlmError(
-        'AGY requested interactive permission; headless Provider cannot approve it. Adjust AGY Agent permissions or tool configuration',
-        PERMISSION_REQUIRED_CODE,
-      )
-    }
-
-    const failure = carrierResponseAccepted
-      ? undefined
-      : result === undefined
-        ? new LlmError('AGY process did not return a result', 'AGY_PROCESS')
-        : processFailure(result)
-    const isFailureOrCutShort = failure !== undefined || (resultSeen && !isSuccessStatus(finalStatus))
-    const streamedPartialAnswer = isFailureOrCutShort && modelText.trim().length > 0
-    if (streamedPartialAnswer) telemetry.partialAnswerDelivered = true
-    if (failure !== undefined && !streamedPartialAnswer) throw failure
-    // AGY reports `status: ERROR` on a turn it cut short, and it can carry a
-    // placeholder under `response` ("(no content)") instead of the answer. When
-    // the user already watched real text stream in, keep that text, park AGY's
-    // reason as a reasoning annotation, and finish normally: throwing here makes
-    // the host roll the stream back and replay the whole turn, and the replay
-    // reads the same broken context, so it fails identically every attempt.
-    // agy-link does exactly this (its `consumable` test at src/host/adapter.ts:
-    // 1508 and the result branch at src/host/mapper.ts:400-428); the difference
-    // is that a placeholder response is not deliverable content, so the streamed
-    // text decides whether anything survives.
-    if (resultSeen && !isSuccessStatus(finalStatus) && !streamedPartialAnswer) {
-      const detail = [finalStatus, finalErrorDetail].filter(value => value !== undefined).join(' ')
-      const code = classifyAgyFailure(detail, 'AGY_STATUS')
-      throw new LlmError(
-        safeAgyFailureMessage(`AGY returned status ${finalStatus}`, detail),
-        code,
-        agyRetryAfterOptions(detail, code, Date.now()),
-      )
-    }
-    if (!resultSeen && finalErrorDetail !== undefined) {
-      const code = classifyAgyFailure(finalErrorDetail, 'AGY_STATUS')
-      throw new LlmError(
-        safeAgyFailureMessage('AGY reported a failure', finalErrorDetail),
-        code,
-        agyRetryAfterOptions(finalErrorDetail, code, Date.now()),
-      )
-    }
-
-    if (toolProtocol !== undefined) {
-      if (finalResponse === undefined) {
-        throw new ToolProtocolError(TOOL_PROTOCOL_RESPONSE_INVALID_CODE, 'missing final response')
-      }
-      let envelope: ReturnType<typeof parseStructuredEnvelope>
-      try {
-          envelope = parseAgyToolEnvelope(
-          finalResponse,
-          toolProtocol,
-          route.model,
-          this.toolProtocolPlainTextFallback === 'final-message'
-            && /^claude-/i.test(route.model),
-          {
-            onCompatibilityApplied: compatibility => {
-              telemetry.protocolCompatibilityApplied = compatibility
-            },
-          },
-        )
-      } catch (error) {
-        recordProtocolFailure(telemetry, finalResponse, error)
-        throw error
-      }
-      if (envelope.kind === 'message') {
-        telemetry.bridgeOutcome = 'dsh-message'
-        // An empty envelope message is a turn with nothing to say: emit no text
-        // block rather than a blank one (a blank assistant message makes the
-        // host refuse `session/follow` for the whole session).
-        if (envelope.content.length > 0) {
-          yield { type: 'block-start', index: 0, blockType: 'text' }
-          yield { type: 'text-delta', index: 0, text: envelope.content }
-          yield { type: 'block-end', index: 0, block: { type: 'text', text: envelope.content } }
-        }
-        if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
-        yield { type: 'finish', reason: { kind: 'stop' } }
-        return { retryWithFullPrompt: false }
-      }
-      const callId = ToolCallId(randomUUID())
-      const argumentsJson = JSON.stringify(envelope.arguments)
-      telemetry.toolCallCount += 1
-      telemetry.bridgeOutcome = 'dsh-tool-call'
-      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-      yield {
-        type: 'tool-call-delta',
-        index: 0,
-        id: callId,
-        name: envelope.name,
-        argumentsDelta: argumentsJson,
-      }
-      yield {
-        type: 'block-end',
-        index: 0,
-        block: {
-          type: 'tool-call',
-          id: callId,
-          name: envelope.name,
-          arguments: argumentsJson,
-        },
-      }
-      if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
-      yield { type: 'finish', reason: { kind: 'tool-calls' } }
-      return { retryWithFullPrompt: false }
-    }
-
-    // A failed turn's `response` is a placeholder ("(no content)"); appending it
-    // would write that placeholder into the answer. The streamed text is the
-    // real partial answer, so leave it as it stands.
-    const appendFinalResponse = !streamedPartialAnswer && finalResponse !== undefined && finalResponse.trim().length > 0
-    if (appendFinalResponse && finalResponse !== undefined) {
-      const suffix = rawModelText.length === 0
-        ? finalResponse
-        : finalResponse.startsWith(rawModelText) ? finalResponse.slice(rawModelText.length) : ''
-      if (suffix.length > 0) {
-        if (!blockStarted) {
-          blockStarted = true
-          yield { type: 'block-start', index: 0, blockType: 'text' }
-        }
-        for (const clean of sanitizer.push(suffix)) {
-          modelText += clean
-          yield { type: 'text-delta', index: 0, text: clean }
-        }
-      }
-    }
-
-    // Whatever the sanitizer still holds (an unterminated harness block, a
-    // phrase cut off by the end of the turn) goes out before the block closes.
-    for (const clean of sanitizer.flush()) {
-      if (clean.length === 0) continue
-      if (!blockStarted) {
-        blockStarted = true
-        yield { type: 'block-start', index: 0, blockType: 'text' }
-      }
-      modelText += clean
-      yield { type: 'text-delta', index: 0, text: clean }
-    }
-
-    if (blockStarted) {
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: modelText } }
-    }
-    // AGY's own reason for a cut-short turn belongs in the same reasoning block
-    // as the bridged tool steps, so the transcript gets one annotation, not two.
-    if (streamedPartialAnswer) {
-      const reason = (lastResultError ?? finalErrorDetail ?? failure?.message ?? 'AGY reported status ERROR').trim()
-      const line = `[agy finished with error] ${reason}\n\n`
-      if (!mcpStepsOpen) {
-        mcpStepsOpen = true
-        yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-      }
-      if (!mcpBannerEmitted) {
-        mcpBannerEmitted = true
-        mcpStepsText += reasoningBanner()
-        yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-      }
-      mcpStepsText += line
-      yield { type: 'reasoning-delta', index: 1, text: line }
-    }
-    const mcpCloseLine = mcpStepCount > 0 ? reasoningCloseLine(mcpStepCount) : ''
-    mcpStepsText = `${mcpStepsText}${mcpCloseLine}`
-    if (mcpStepsOpen) {
-      if (mcpCloseLine !== '') {
-        yield { type: 'reasoning-delta', index: 1, text: mcpCloseLine }
-      }
-      yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: mcpStepsText } }
-    } else if (!blockStarted && telemetry.toolCallCount === 0) {
-      this.markEmptyResponse(sessionKey)
-      throw new LlmError('AGY completed without a text response', EMPTY_RESPONSE_CODE)
-    }
-    // A tool-only turn with no narration and no recorded step still succeeds:
-    // an empty text block is not harmless — it lands in the transcript as a
-    // blank assistant message, and a session holding one is refused by the
-    // host's `session/follow` (pocket then retries it forever). Throwing
-    // EMPTY_RESPONSE would be worse, since the code is retryable and would
-    // re-run side effects that already happened.
-    if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
-    yield { type: 'finish', reason: { kind: 'stop' } }
-    return { retryWithFullPrompt: false }
   }
 }

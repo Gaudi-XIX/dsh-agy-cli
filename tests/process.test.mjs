@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
 import {
   buildAgyArgs,
@@ -175,18 +176,10 @@ test('runProcess writes a one-shot payload through stdin', async () => {
   assert.deepEqual(result.stdoutLines, ['40000'])
 })
 
-test('runAgyProcess maps an oversized encoded user frame to INPUT_TOO_LARGE', async () => {
-  await assert.rejects(
-    runAgyProcess({
-      executable: process.execPath,
-      prompt: 'x'.repeat(2_000),
-      maxInputFrameBytes: 1_024,
-    }),
-    error => error.code === 'INPUT_TOO_LARGE'
-      && error.message.includes('configured frame limit')
-      && error.message.includes('bytes'),
-  )
-})
+// Retired with the stream-json transport: the provider no longer writes AGY
+// stdin frames. Frame-limit enforcement now lives in the ACP client
+// (ACP_DEFAULT_MAX_FRAME_BYTES, covered by tests/acp-client.test.mjs).
+// runAgyProcess survives only as a script-facing primitive.
 
 test('runProcess Windows no-console bridge preserves streamed stdin/stdout', { skip: process.platform !== 'win32' }, async () => {
   const result = await runProcess({

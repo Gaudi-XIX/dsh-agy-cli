@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
 import { AgyAdapter } from '../lib/provider/agy.js'
 import { accountIneligibilityLine, classifyAgyFailure, MAX_RETRY_AFTER_MS, parseAgyRetryAfterMs } from '../lib/agy/errors.js'
@@ -170,13 +171,13 @@ test('classifyAgyFailure makes long quota reset windows terminal but keeps short
 
 test('AgyAdapter maps an AGY error event to a stable auth code', async () => {
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'error_message',
         error_message: { code: 'AUTH_REQUIRED', message: 'authentication required' },
       }))
       return processResult()
-    },
+    }),
   })
   await assert.rejects(
     async () => {
@@ -188,10 +189,10 @@ test('AgyAdapter maps an AGY error event to a stable auth code', async () => {
 
 test('AgyAdapter maps status and stderr details without exposing raw classification to logs', async () => {
   const statusAdapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'QUOTA_EXCEEDED' } }))
       return processResult()
-    },
+    }),
   })
   await assert.rejects(
     async () => {
@@ -203,7 +204,7 @@ test('AgyAdapter maps status and stderr details without exposing raw classificat
   const logs = []
   const stderrAdapter = new AgyAdapter({}, {
     logger: record => logs.push(record),
-    runAgyProcess: async () => processResult('model gemini-test not found\n', 1),
+    acpTurn: legacyTurn(async () => processResult('model gemini-test not found\n', 1)),
   })
   await assert.rejects(
     async () => {
@@ -221,7 +222,7 @@ test('AgyAdapter keeps the text a failed turn already streamed and parks the rea
   // own reason under `error`. Throwing here made the host roll the stream back
   // and replay the turn five times against the same broken context.
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'step_update',
         step_update: { step_type: 'agent_response', text_delta: 'first half of the answer' },
@@ -239,7 +240,7 @@ test('AgyAdapter keeps the text a failed turn already streamed and parks the rea
         },
       }))
       return processResult('', 0)
-    },
+    }),
   })
   const chunks = []
   for await (const chunk of adapter.stream(request())) chunks.push(chunk)
@@ -255,13 +256,13 @@ test('AgyAdapter still throws when a failed turn delivered no text at all', asyn
   // A bare failure with nothing streamed: no partial answer to keep, so the
   // host must see the error and decide whether to retry.
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'ERROR', response: '(no content)', error: 'Eligibility check failed: unexpected EOF' },
       }))
       return processResult('', 0)
-    },
+    }),
   })
   await assert.rejects(
     async () => {
@@ -277,7 +278,7 @@ test('AgyAdapter classifies a result-carried AGY_ERROR trailer as a retryable tr
   // with that text on stderr, processFailure classifies it first; this case
   // pins the result-event path (exit 0, status ERROR, reason under result.error).
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: {
@@ -286,7 +287,7 @@ test('AgyAdapter classifies a result-carried AGY_ERROR trailer as a retryable tr
         },
       }))
       return processResult('', 0)
-    },
+    }),
   })
   await assert.rejects(
     async () => {
@@ -299,7 +300,7 @@ test('AgyAdapter classifies a result-carried AGY_ERROR trailer as a retryable tr
 test('AgyAdapter classifies exit-3 stderr with a proxy-cut reason as a retryable transport flake', async () => {
   // session-efbe73bb turn 10: read tcp ->127.0.0.1:12450 wsarecv forcibly closed.
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async () => processResult('error: API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 127.0.0.1:4891->127.0.0.1:12450: wsarecv: An existing connection was forcibly closed by the remote host.\n', 3),
+    acpTurn: legacyTurn(async () => processResult('error: API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 127.0.0.1:4891->127.0.0.1:12450: wsarecv: An existing connection was forcibly closed by the remote host.\n', 3)),
   })
   await assert.rejects(
     async () => {
@@ -339,7 +340,7 @@ test('AgyAdapter keeps process, parser, status, and empty-response codes stable'
     },
   ]
   for (const item of cases) {
-    const adapter = new AgyAdapter({}, { runAgyProcess: item.run })
+    const adapter = new AgyAdapter({}, { acpTurn: legacyTurn(item.run)})
     await assert.rejects(
       async () => {
         for await (const _chunk of adapter.stream(request())) {}
@@ -351,7 +352,7 @@ test('AgyAdapter keeps process, parser, status, and empty-response codes stable'
 
 test('AgyAdapter delivers partial answer when timeout occurs after streaming text', async () => {
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn(async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'step_update',
         step_update: { step_type: 'agent_response', text_delta: 'partial text before timeout' },
@@ -364,7 +365,7 @@ test('AgyAdapter delivers partial answer when timeout occurs after streaming tex
         stderr: '',
         durationMs: 1000,
       }
-    },
+    }),
   })
   const chunks = []
   for await (const chunk of adapter.stream(request())) chunks.push(chunk)

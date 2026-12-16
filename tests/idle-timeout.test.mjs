@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'

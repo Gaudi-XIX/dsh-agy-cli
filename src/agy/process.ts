@@ -6,7 +6,6 @@ import { buildAgyChildEnv } from './child-env.js'
 import { accountIneligibilityLine, safeAgyFailureMessage, spawnStderrDetail } from './errors.js'
 import type { IdleControlBinding } from './idle-gate.js'
 import { redactText } from './redact.js'
-import { AgyStreamProtocolError, encodeAgyUserMessage } from './stream-protocol.js'
 import { buildWindowsNoConsoleLaunch } from './windows-launcher.js'
 
 export type ProcessTermination = 'completed' | 'non-zero' | 'signaled' | 'aborted' | 'timeout' | 'idle-timeout' | 'output-limit'
@@ -749,13 +748,33 @@ export function runProcess(request: ProcessRequest): Promise<ProcessResult> {
   })
 }
 
+// Print-mode (stream-json) child process: retired from the provider path, kept
+// only for scripts/ and the process-level tests. The frame below is the same
+// `{"type":"user","text":…}` NDJSON line the old transport wrote to stdin.
+class AgyInputFrameError extends Error {
+  readonly code = 'FRAME_TOO_LARGE' as const
+
+  constructor(readonly actualBytes: number, readonly maxBytes: number) {
+    super(`AGY input frame ${actualBytes} bytes exceeds the ${maxBytes} byte limit`)
+  }
+}
+
+function encodeAgyUserMessage(text: string, maxFrameBytes?: number): string {
+  const frame = JSON.stringify({ type: 'user', text }) + '\n'
+  const bytes = Buffer.byteLength(frame, 'utf8')
+  if (maxFrameBytes !== undefined && bytes > maxFrameBytes) {
+    throw new AgyInputFrameError(bytes, maxFrameBytes)
+  }
+  return frame
+}
+
 export function runAgyProcess(request: AgyRequest): Promise<ProcessResult> {
   const executable = resolveAgyExecutable(request.executable)
   let stdin: string
   try {
     stdin = encodeAgyUserMessage(request.prompt, request.maxInputFrameBytes)
   } catch (error) {
-    const tooLarge = error instanceof AgyStreamProtocolError && error.code === 'FRAME_TOO_LARGE'
+    const tooLarge = error instanceof AgyInputFrameError && error.code === 'FRAME_TOO_LARGE'
     return Promise.reject(new AgyProcessError(
       error instanceof Error ? error.message : 'Unable to encode AGY stream-json input',
       tooLarge ? 'INPUT_TOO_LARGE' : 'INPUT_FAILED',

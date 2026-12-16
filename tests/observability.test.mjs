@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,7 +30,7 @@ test('AgyAdapter emits redacted structured lifecycle metadata', async () => {
     modelDiscovery: 'off',
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn(async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-safe' }))
       request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
         step_type: 'tool',
@@ -41,7 +42,7 @@ test('AgyAdapter emits redacted structured lifecycle metadata', async () => {
         usage: { totalTokens: 2 },
       } }))
       return result()
-    },
+    }),
   })
 
   for await (const _chunk of adapter.stream({
@@ -105,7 +106,7 @@ test('AgyAdapter charges step usage and keeps cumulative result usage as telemet
   const chunks = []
   const adapter = new AgyAdapter({ model: 'gemini-test', modelDiscovery: 'off' }, {
     logger: record => logs.push(record),
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn(async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
         text_delta: 'turn',
         usage: { input_tokens: 7, output_tokens: 1, cache_read_tokens: 2 },
@@ -116,7 +117,7 @@ test('AgyAdapter charges step usage and keeps cumulative result usage as telemet
         usage: { input_tokens: 12, output_tokens: 4, cache_read_tokens: 8 },
       } }))
       return result()
-    },
+    }),
   })
 
   for await (const chunk of adapter.stream({
@@ -147,7 +148,7 @@ test('AgyAdapter charges no turn usage when only cumulative result usage is pres
     modelDiscovery: 'off',
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn(async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
         step_type: 'agent_response',
         text_delta: 'turn text',
@@ -158,7 +159,7 @@ test('AgyAdapter charges no turn usage when only cumulative result usage is pres
         usage: { input_tokens: 12, output_tokens: 4, cache_read_tokens: 8 },
       } }))
       return result()
-    },
+    }),
   })
 
   for await (const chunk of adapter.stream({
@@ -185,7 +186,7 @@ test('failed AGY requests log safe process diagnostics', async () => {
   const logs = []
   const adapter = new AgyAdapter({ modelDiscovery: 'off' }, {
     logger: record => logs.push(record),
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn(async () => {
       throw new AgyProcessError(
         'AGY stdout handler failed (AgyParserError:INVALID_JSON_LINE stage=stdout-handler line=7 length=19)',
         'OUTPUT_HANDLER_FAILED',
@@ -202,7 +203,7 @@ test('failed AGY requests log safe process diagnostics', async () => {
           stderrBytes: 12,
         },
       )
-    },
+    }),
   })
 
   await assert.rejects(
@@ -256,13 +257,13 @@ test('DSH-owned telemetry reports only allowlisted DSH capability and bridge out
   }, {
     logger: record => logs.push(record),
     dshContext: { get: name => services[name] },
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn(async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: {
         status: 'SUCCESS',
         response: '{"kind":"tool_call","name":"fixture","arguments":{"value":"你好"}}',
       } }))
       return result()
-    },
+    }),
   })
 
   for await (const _chunk of adapter.stream({
@@ -302,10 +303,10 @@ test('DSH context rejection is observable without spawning AGY', async () => {
     modelDiscovery: 'off',
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn(async () => {
       spawned = true
       throw new Error('must not spawn')
-    },
+    }),
   })
 
   await assert.rejects(
@@ -509,14 +510,14 @@ test('AgyAdapter limits active AGY processes across separate sessions', async ()
     maxQueue: 2,
     queueTimeoutMs: 1_000,
   }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn(async request => {
       active += 1
       maximum = Math.max(maximum, active)
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
       await new Promise(resolve => setTimeout(resolve, 15))
       active -= 1
       return result()
-    },
+    }),
   })
   const consume = async sessionId => {
     for await (const _chunk of adapter.stream({
@@ -579,14 +580,14 @@ test('A stdin failure carries the AGY stderr cause instead of a bare EOF', async
     modelDiscovery: 'off',
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn(async () => {
       throw new AgyProcessError(
         'Unable to write AGY stream-json input (Error:EOF stage=stdin)',
         'INPUT_FAILED',
         { cause: Object.assign(new Error('write EOF'), { code: 'EOF' }) },
         diagnostic,
       )
-    },
+    }),
   })
 
   await assert.rejects(async () => {

@@ -1,13 +1,13 @@
 /**
  * Incremental cleaner for the AGY text channel.
  *
- * AGY narrates through `step_update.text_delta`, and that narration can carry
- * the harness' own orchestration blocks (`<system_instruction>…</system_instruction>`
+ * AGY narrates through ACP `agent_message_chunk` updates, and that narration can
+ * carry the harness' own orchestration blocks (`<system_instruction>…</system_instruction>`
  * and the other names in `HARNESS_TAGS`), the preamble
  * "The following is a <SYSTEM_MESSAGE> not actually sent by the user", and — on a
- * cancelled turn — the transport's cancellation string. `src/agy/parser.ts` only
- * turns stdout lines into envelopes, so the transformation belongs here, between
- * the parser and the `text-delta` chunk the host renders.
+ * cancelled turn — the transport's cancellation string. The transformation
+ * belongs here, between the ACP update and the `text-delta` chunk the host
+ * renders.
  *
  * Two layers, each independently testable:
  *

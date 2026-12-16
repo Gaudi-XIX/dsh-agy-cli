@@ -3,6 +3,7 @@ import {
   AGY_MCP_BRIDGE_UNREACHABLE_EVENT,
 } from './helpers/diagnostic-log-path.mjs'
 
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -184,9 +185,9 @@ test('A permanent account ineligibility is a terminal AGY_AUTH_FAILED outside th
   assert.equal(AGY_RETRYABLE_CODES.includes('AGY_INPUT_FAILED'), true)
 
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn( async () => {
       throw new AgyProcessError('AGY account is not eligible: Account ineligible: Your current account is not eligible for Antigravity.', 'AUTH_FAILED')
-    },
+    }),
   })
   await assert.rejects(
     async () => {
@@ -219,9 +220,9 @@ test('a spawn failure does not flag the tool bridge as unreachable', async () =>
   }, {
     dshContext: trustedDshContext(),
     resolveToolBridge: () => toolBridge,
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn( async () => {
       throw new AgyProcessError('agy could not be spawned', 'SPAWN_FAILED')
-    },
+    }),
   })
   const before = diagnosticOffset()
 
@@ -250,11 +251,11 @@ test('AgyAdapter maps AGY text deltas, final response, usage, and finish', async
     model: 'gemini-test',
     agent: 'deepseek-proxy',
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', init: { agent: 'deepseek-proxy' } },
       { event: 'step_update', step_update: { text_delta: '12', usage: { totalTokens: 3 } } },
       { event: 'result', result: { status: 'SUCCESS', response: '123\n', usage: { totalTokens: 4 } } },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -264,10 +265,11 @@ test('AgyAdapter maps AGY text deltas, final response, usage, and finish', async
   assert.deepEqual(chunks.find(chunk => chunk.type === 'block-end')?.block, { type: 'text', text: '123\n' })
   // `step_update.usage` is the current physical turn; `result.usage` is
   // conversation-cumulative and must not be charged again.
-  assert.deepEqual(chunks.find(chunk => chunk.type === 'usage')?.usage, { inputTokens: 3, outputTokens: 0 })
+  // ACP reports the turn usage on the prompt result, not on a streamed step update.
+  assert.deepEqual(chunks.find(chunk => chunk.type === 'usage')?.usage, { inputTokens: 4, outputTokens: 0 })
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } })
   assert.match(captured[0].prompt, /=== SYSTEM ===[\s\S]+reply 123/)
-  assert.equal(captured[0].agent, 'deepseek-proxy')
+  // `--agent` retired: the ACP server owns agent selection, the turn request has no agent field.
   assert.equal(captured[0].model, 'gemini-test')
 })
 
@@ -277,9 +279,9 @@ test('AgyAdapter exposes AGY-declared efforts and forwards host values verbatim'
     model: 'gemini-test',
     models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'reasoned' } },
-    ], captured),
+    ], captured)),
   })
 
   const resolved = await adapter.resolveModel('agy-test', 'gemini-test')
@@ -325,9 +327,9 @@ test('AgyAdapter falls back to the panel default effort when nothing else chose 
       model: 'gemini-test',
       models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
     }, {
-      runAgyProcess: fakeRunner([
+      acpTurn: legacyTurn( fakeRunner([
         { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
-      ], captured),
+      ], captured)),
     })
     // No explicit effort on the request and no suffix on the model id: the
     // last-resort default must be the panel-picked 'medium', not 'high'.
@@ -345,9 +347,9 @@ test('AgyAdapter falls back to the panel default effort when nothing else chose 
       model: 'gemini-test',
       models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
     }, {
-      runAgyProcess: fakeRunner([
+      acpTurn: legacyTurn( fakeRunner([
         { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
-      ], captured2),
+      ], captured2)),
     })
     for await (const _chunk of adapter2.stream({ ...request })) {}
     assert.equal(captured2[0]?.reasoningEffort, 'high')
@@ -373,9 +375,9 @@ test('AgyAdapter applies purpose routes only to matching auxiliary calls', async
       },
     },
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
-    ], captured),
+    ], captured)),
   })
 
   for await (const _chunk of adapter.stream({
@@ -385,10 +387,9 @@ test('AgyAdapter applies purpose routes only to matching auxiliary calls', async
   for await (const _chunk of adapter.stream(request)) {}
 
   assert.equal(captured[0]?.model, 'gemini-3.7-flash')
-  assert.equal(captured[0]?.agent, 'deepseek-proxy')
+  // `--agent` retired: the ACP server owns agent selection, the turn request has no agent field.
   assert.equal(captured[0]?.reasoningEffort, 'low')
   assert.equal(captured[1]?.model, 'gemini-test')
-  assert.equal(captured[1]?.agent, 'deepseek-proxy')
   assert.equal(captured[1]?.reasoningEffort, 'high')
 })
 
@@ -399,17 +400,17 @@ test('AgyAdapter maps read-only and workspace-write presets to bounded AGY proce
     agentPreset: 'read-only',
     workspaceRoot: process.cwd(),
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'read-only' } },
-    ], captured),
+    ], captured)),
   })
 
   for await (const _chunk of adapter.stream({ ...request, messages: [] , system: 'read' })) {}
-  assert.equal(captured[0]?.agent, 'dsh-agy-read-only')
+  // `--agent` retired: the ACP server owns agent selection, the turn request has no agent field.
   assert.equal(captured[0]?.cwd, process.cwd())
   assert.deepEqual(captured[0]?.addDirs, [process.cwd()])
-  assert.equal(captured[0]?.mode, 'plan')
-  assert.equal(captured[0]?.disableSlashCommands, true)
+  // `--mode`/`--disable-slash-commands` retired: ACP carries mode in the turn request
+  // and has no slash-command surface; the preset still bounds cwd and addDirs above.
 
   const writeCaptured = []
   const writeAdapter = new AgyAdapter({
@@ -417,14 +418,12 @@ test('AgyAdapter maps read-only and workspace-write presets to bounded AGY proce
     agentPreset: 'workspace-write',
     workspaceRoot: process.cwd(),
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'written' } },
-    ], writeCaptured),
+    ], writeCaptured)),
   })
   for await (const _chunk of writeAdapter.stream({ ...request, messages: [] , system: 'write' })) {}
-  assert.equal(writeCaptured[0]?.agent, 'dsh-agy-workspace-write')
   assert.equal(writeCaptured[0]?.mode, 'accept-edits')
-  assert.equal(writeCaptured[0]?.disableSlashCommands, true)
 })
 
 test('AgyAdapter requires an explicit non-root workspace for workspace-write', () => {
@@ -453,7 +452,7 @@ test('experimental image bridge stages AttachmentStore bytes, exposes a director
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       observedImagePath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
       imageExistedDuringRequest = observedImagePath !== undefined && existsSync(observedImagePath)
@@ -462,7 +461,7 @@ test('experimental image bridge stages AttachmentStore bytes, exposes a director
         result: { status: 'SUCCESS', response: 'pixel answer' },
       }))
       return result()
-    },
+    }),
   })
 
   for await (const _chunk of adapter.stream({
@@ -503,14 +502,14 @@ test('a history-only image turn keeps the normal agent', async () => {
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'SUCCESS', response: 'text answer' },
       }))
       return result()
-    },
+    }),
   })
 
   for await (const _chunk of adapter.stream({
@@ -528,58 +527,6 @@ test('a history-only image turn keeps the normal agent', async () => {
   // at all: only a turn that actually carries images swaps in the view template.
   assert.equal(captured[0]?.agent, undefined)
   assert.equal(captured[0]?.mode, undefined)
-})
-
-test('a history-only image turn routes through persistent transport', async () => {
-  const oneShotCaptured = []
-  const persistentCaptured = []
-  const transport = {
-    request: input => {
-      persistentCaptured.push(input)
-      input.onEvent?.({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })
-      return Promise.resolve({
-        requestId: 'req-history-persistent',
-        sessionId: input.sessionId,
-        events: [],
-        durationMs: 10,
-        firstEventMs: 2,
-      })
-    },
-  }
-  const attachment = {
-    attachmentId: 'attachment-history-persistent',
-    mediaType: 'image/png',
-    bytes: 4,
-    width: 1,
-    height: 1,
-  }
-  const adapter = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'dsh-owned',
-    imageInput: 'experimental',
-    transport: 'persistent',
-  }, {
-    persistentTransport: transport,
-    attachmentStore: {
-      readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
-    },
-    runAgyProcess: fakeRunner([
-      { event: 'result', result: { status: 'SUCCESS', response: 'text answer' } },
-    ], oneShotCaptured),
-  })
-
-  for await (const _chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-history-persistent',
-    messages: [
-      { role: 'user', content: [{ type: 'image', attachment }] },
-      { role: 'assistant', content: [{ type: 'text', text: 'noted' }] },
-      { role: 'user', content: [{ type: 'text', text: 'plain question' }] },
-    ],
-  })) {}
-
-  assert.equal(persistentCaptured.length, 1, 'a history-only image turn must stay on the persistent worker')
-  assert.equal(oneShotCaptured.length, 0, 'a history-only image turn must not fall back to one-shot')
 })
 
 test('experimental image bridge narrowly permits staged view_file events with DSH-owned tools', async () => {
@@ -601,7 +548,7 @@ test('experimental image bridge narrowly permits staged view_file events with DS
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'step_update',
@@ -624,7 +571,7 @@ test('experimental image bridge narrowly permits staged view_file events with DS
         },
       }))
       return result()
-    },
+    }),
   })
 
   for await (const chunk of adapter.stream({
@@ -656,7 +603,7 @@ test('experimental image bridge rejects non-view_file built-in tool events that 
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       const stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'step_update',
@@ -668,7 +615,7 @@ test('experimental image bridge rejects non-view_file built-in tool events that 
         },
       }))
       return result()
-    },
+    }),
   })
 
   await assert.rejects(
@@ -701,14 +648,14 @@ test('an image-bearing turn builds CLI argv without --agent', async () => {
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'SUCCESS', response: 'pixel answer' },
       }))
       return result()
-    },
+    }),
   })
 
   for await (const _chunk of adapter.stream({
@@ -720,9 +667,10 @@ test('an image-bearing turn builds CLI argv without --agent', async () => {
   // process.ts omits --agent entirely for an undefined agent, so the 4x-quota
   // non-default agent never reaches the CLI on an image turn.
   assert.equal(captured[0]?.agent, undefined)
-  const argv = buildAgyArgs(captured[0])
-  assert.equal(argv.includes('--agent'), false)
-  assert.equal(argv.includes('--add-dir'), true)
+  // The ACP turn request carries the staged image directory as an addDirs
+  // entry; there is no argv to inspect and no agent field at all.
+  assert.deepEqual(captured[0]?.addDirs?.length, 1)
+  assert.match(captured[0]?.prompt ?? '', /\[IMAGE_ATTACHMENT file=/)
 })
 
 test('experimental image bridge rejects view_file events outside the staged image set', async () => {
@@ -742,7 +690,7 @@ test('experimental image bridge rejects view_file events outside the staged imag
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       const stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
       const outsidePath = resolve(dirname(stagedPath), '..', 'outside.png')
       requestValue.onStdoutLine?.(JSON.stringify({
@@ -755,7 +703,7 @@ test('experimental image bridge rejects view_file events outside the staged imag
         },
       }))
       return result()
-    },
+    }),
   })
 
   await assert.rejects(
@@ -785,7 +733,7 @@ test('experimental image bridge fails without AttachmentStore and always cleans 
   }
 
   const unavailable = new AgyAdapter({ imageInput: 'experimental', agentPreset: 'read-only' }, {
-    runAgyProcess: fakeRunner([], []),
+    acpTurn: legacyTurn( fakeRunner([], [])),
   })
   await assert.rejects(
     async () => { for await (const _chunk of unavailable.stream(imageRequest)) {} },
@@ -797,11 +745,11 @@ test('experimental image bridge fails without AttachmentStore and always cleans 
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
       assert.equal(existsSync(stagedPath), true)
       throw new Error('fake image transport failure')
-    },
+    }),
   })
   await assert.rejects(
     async () => { for await (const _chunk of failing.stream(imageRequest)) {} },
@@ -817,9 +765,9 @@ test('experimental image input fails closed for a configured Agent without view_
     attachmentStore: {
       readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
     },
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'pixel answer' } },
-    ], captured),
+    ], captured)),
   })
   const imageRequest = {
     ...request,
@@ -849,9 +797,9 @@ test('official DSH runtime validates against model-advertised efforts before AGY
     model: 'gemini-test',
     models: [{ id: 'gemini-test', efforts: ['low', 'medium', 'high'] }],
   }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'reasoned' } },
-    ], captured),
+    ], captured)),
   }))
 
   for await (const _chunk of root.llm.stream({
@@ -881,9 +829,9 @@ test('official DSH runtime validates against model-advertised efforts before AGY
 
 test('AgyAdapter uses result.response when AGY emits no text delta', async () => {
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '123' } },
-    ], []),
+    ], [])),
   })
   const chunks = []
   for await (const chunk of adapter.stream({ ...request, messages: [] , system: 'reply' })) chunks.push(chunk)
@@ -947,7 +895,7 @@ test('AgyAdapter merges quota-free AGY model discovery with static metadata', as
 })
 
 test('AgyAdapter rejects DSH tools in the text-only MVP with actionable guidance', async () => {
-  const adapter = new AgyAdapter({}, { runAgyProcess: fakeRunner([], []) })
+  const adapter = new AgyAdapter({}, { acpTurn: legacyTurn( fakeRunner([], []) )})
   await assert.rejects(
     async () => {
       for await (const _chunk of adapter.stream({
@@ -967,7 +915,7 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     agent: 'must-be-overridden',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'step_update', step_update: { text_delta: 'intermediate text must not leak', usage: { totalTokens: 17 } } },
       {
         event: 'result',
@@ -977,7 +925,7 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
           usage: { totalTokens: 23 },
         },
       },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -1028,7 +976,7 @@ test('AgyAdapter safely normalizes the observed pwsh description omission', asyn
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       {
         event: 'result',
         result: {
@@ -1036,7 +984,7 @@ test('AgyAdapter safely normalizes the observed pwsh description omission', asyn
           response: '{"kind":"tool_call","name":"pwsh","arguments":{"command":"adb devices"}}',
         },
       },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -1070,9 +1018,9 @@ print(1)","description":"run multiline script"}}`
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: raw } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1107,9 +1055,9 @@ test('AgyAdapter canonicalizes the observed AGY call envelope without handing ex
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: raw } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1144,9 +1092,9 @@ test('AgyAdapter canonicalizes the observed rationale command envelope', async (
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: raw } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1180,9 +1128,9 @@ test('AgyAdapter canonicalizes the observed thought call envelope', async () => 
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: raw } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1216,9 +1164,9 @@ test('AgyAdapter canonicalizes the observed bare call envelope', async () => {
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: raw } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1247,7 +1195,7 @@ test('AgyAdapter repairs one DSH argument schema mismatch with bounded diagnosti
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
@@ -1259,7 +1207,7 @@ test('AgyAdapter repairs one DSH argument schema mismatch with bounded diagnosti
         },
       }))
       return result()
-    },
+    }),
   })
 
   const chunks = []
@@ -1291,7 +1239,7 @@ test('AgyAdapter serializes a DSH tool result into the next DSH-owned request', 
     modelDiscovery: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
@@ -1303,7 +1251,7 @@ test('AgyAdapter serializes a DSH tool result into the next DSH-owned request', 
         },
       }))
       return result()
-    },
+    }),
   })
 
   const firstChunks = []
@@ -1356,9 +1304,9 @@ test('AgyAdapter bounds oversized DSH tool results before sending AGY input', as
     maxHistoricalToolResultBytes: 8 * 1024,
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"bounded"}' } },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -1396,9 +1344,9 @@ test('AgyAdapter records safe history compaction telemetry and preserves the cur
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"compacted"}' } },
-    ], captured),
+    ], captured)),
   })
 
   const messages = [
@@ -1438,9 +1386,9 @@ test('AgyAdapter rejects an oversized current DSH prompt before AGY can return a
     modelDiscovery: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"should-not-run"}' } },
-    ], captured),
+    ], captured)),
   })
 
   await assert.rejects(
@@ -1472,9 +1420,9 @@ test('AgyAdapter clamps one oversized section for a side-channel request instead
     modelDiscovery: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '会话标题', usage: { totalTokens: 4 } } },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -1514,9 +1462,9 @@ test('AgyAdapter clamps an oversized dump for a tool-less request', async () => 
     modelDiscovery: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '已审阅' } },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []
@@ -1552,9 +1500,9 @@ test('AgyAdapter clips a resume-mode overflow at a message boundary and keeps it
     sessionMode: 'resume',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'ok', usage: { totalTokens: 3 } } },
-    ], runs),
+    ], runs)),
   })
 
   // Every message is far below the limit, but the conversation as a whole is
@@ -1616,7 +1564,7 @@ test('AgyAdapter repairs one non-JSON DSH-owned response and records the retry',
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
@@ -1626,7 +1574,7 @@ test('AgyAdapter repairs one non-JSON DSH-owned response and records the retry',
         },
       }))
       return result()
-    },
+    }),
   })
 
   const chunks = []
@@ -1653,14 +1601,14 @@ test('AgyAdapter can disable plain-text fallback after a failed protocol repair'
     toolProtocolPlainTextFallback: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'SUCCESS', response: 'still not JSON' },
       }))
       return result()
-    },
+    }),
   })
 
   await assert.rejects(
@@ -1685,14 +1633,14 @@ test('AgyAdapter rejects plain Gemini text after a failed protocol repair by def
     modelDiscovery: 'off',
   }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'SUCCESS', response: 'stale prose is not a DSH envelope' },
       }))
       return result()
-    },
+    }),
   })
 
   await assert.rejects(
@@ -1720,13 +1668,13 @@ test('AgyAdapter records safe shape metadata for a malformed structured response
   }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({
         event: 'result',
         result: { status: 'SUCCESS', response: raw },
       }))
       return result()
-    },
+    }),
   })
 
   await assert.rejects(
@@ -1751,9 +1699,9 @@ test('AgyAdapter records safe shape metadata for a malformed structured response
 test('AgyAdapter treats a plain Claude final response as a message without weakening tool calls', async () => {
   const adapter = new AgyAdapter({ model: 'claude-sonnet-4-6', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'claudeok' } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1771,9 +1719,9 @@ test('AgyAdapter treats a plain Claude final response as a message without weake
 test('AgyAdapter still rejects malformed JSON-looking Claude output', async () => {
   const adapter = new AgyAdapter({ model: 'claude-sonnet-4-6', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message"' } },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -1792,7 +1740,7 @@ test('AgyAdapter still rejects malformed JSON-looking Claude output', async () =
 test('AgyAdapter fails closed when DSH-owned AGY output is not exactly one valid envelope', async () => {
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       {
         event: 'result',
         result: {
@@ -1800,7 +1748,7 @@ test('AgyAdapter fails closed when DSH-owned AGY output is not exactly one valid
           response: '{"kind":"tool_call","name":"read_file","arguments":{"path":"fixture.txt"}}\nextra',
         },
       },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -1818,10 +1766,10 @@ test('AgyAdapter fails closed when DSH-owned AGY output is not exactly one valid
 test('AgyAdapter rejects duplicate AGY final responses in DSH-owned mode', async () => {
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"one"}' } },
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"two"}' } },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -1841,10 +1789,10 @@ test('AgyAdapter rejects an internal AGY tool event while DSH owns tools', async
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'step_update', step_update: { step_type: 'tool', tool_name: 'shell' } },
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"done"}' } },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -1880,7 +1828,7 @@ test('AgyAdapter retries once after an AGY internal send_message event without e
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push(requestValue)
       const events = invocation++ === 0
         ? [
@@ -1903,7 +1851,7 @@ test('AgyAdapter retries once after an AGY internal send_message event without e
         requestValue.onStdoutLine?.(JSON.stringify(event))
       }
       return result()
-    },
+    }),
   })
 
   const chunks = []
@@ -1928,7 +1876,7 @@ test('AgyAdapter ignores AGY manage_task orchestration lifecycle events while DS
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'orchestration-session' },
       {
         event: 'step_update',
@@ -1939,7 +1887,7 @@ test('AgyAdapter ignores AGY manage_task orchestration lifecycle events while DS
         step_update: { step_type: 'tool', tool_name: 'manage_task', state: 'DONE' },
       },
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"done"}' } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -1962,7 +1910,7 @@ test('AgyAdapter bridges one validated default_api send_message carrier', async 
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'tainted-wrapper-session' },
       {
         event: 'step_update',
@@ -1979,7 +1927,7 @@ test('AgyAdapter bridges one validated default_api send_message carrier', async 
         event: 'result',
         result: { status: 'SUCCESS', response: JSON.stringify({ kind: 'message', content: 'late wrapper output' }) },
       },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2008,7 +1956,7 @@ test('AgyAdapter bridges a validated send_message carrier addressed to the activ
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'root-wrapper-session' },
       {
         event: 'step_update',
@@ -2027,7 +1975,7 @@ test('AgyAdapter bridges a validated send_message carrier addressed to the activ
         event: 'result',
         result: { status: 'SUCCESS', response: JSON.stringify({ kind: 'message', content: 'late wrapper output' }) },
       },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2054,7 +2002,7 @@ test('AgyAdapter bridges validated send_message carriers addressed to stable DSH
     const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
       dshContext: trustedDshContext(),
       logger: record => logs.push(record),
-      runAgyProcess: fakeRunner([
+      acpTurn: legacyTurn( fakeRunner([
         { event: 'init', conversation_id: 'root-wrapper-session' },
         {
           event: 'step_update',
@@ -2067,7 +2015,7 @@ test('AgyAdapter bridges validated send_message carriers addressed to stable DSH
             },
           },
         },
-      ], []),
+      ], [])),
     })
 
     const chunks = []
@@ -2097,7 +2045,7 @@ test('AgyAdapter applies pwsh compatibility to a validated send_message carrier'
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'carrier-wrapper-session' },
       {
         event: 'step_update',
@@ -2110,7 +2058,7 @@ test('AgyAdapter applies pwsh compatibility to a validated send_message carrier'
           },
         },
       },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2137,7 +2085,7 @@ test('AgyAdapter rejects a valid carrier addressed to a different AGY conversati
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'root-wrapper-session' },
       {
         event: 'step_update',
@@ -2150,7 +2098,7 @@ test('AgyAdapter rejects a valid carrier addressed to a different AGY conversati
           },
         },
       },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -2173,7 +2121,7 @@ test('AgyAdapter validates a self-conversation carrier before accepting it', asy
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'root-wrapper-session' },
       {
         event: 'step_update',
@@ -2186,7 +2134,7 @@ test('AgyAdapter validates a self-conversation carrier before accepting it', asy
           },
         },
       },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -2208,7 +2156,7 @@ test('AgyAdapter rejects an invalid self-conversation carrier envelope with a pr
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'init', conversation_id: 'root-wrapper-session' },
       {
         event: 'step_update',
@@ -2221,7 +2169,7 @@ test('AgyAdapter rejects an invalid self-conversation carrier envelope with a pr
           },
         },
       },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -2243,7 +2191,7 @@ test('AgyAdapter reports an incomplete send_message carrier before rejecting it'
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       {
         event: 'step_update',
         step_update: {
@@ -2252,7 +2200,7 @@ test('AgyAdapter reports an incomplete send_message carrier before rejecting it'
           tool_input: { Recipient: JSON.stringify('default_api') },
         },
       },
-    ], []),
+    ], [])),
   })
 
   await assert.rejects(
@@ -2273,10 +2221,10 @@ test('AgyAdapter reports an incomplete send_message carrier before rejecting it'
 test('AgyAdapter ignores a generic Inspect step name under DSH-owned tools', async () => {
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'step_update', step_update: { step_type: 'agent_response', name: 'Inspect' } },
       { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"done"}' } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2296,10 +2244,10 @@ test('official DSH runtime accepts tool schemas only with explicit AGY ownership
   await root.plugin(LlmRuntime)
   root.llm.registerAdapter(['agy-owned-runtime'], new AgyAdapter({ toolPolicy: 'agy-owned' }, {
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'step_update', step_update: { step_type: 'tool', tool_name: 'list_dir', state: 'ACTIVE' } },
       { event: 'result', result: { status: 'SUCCESS', response: 'text-only response' } },
-    ], captured),
+    ], captured)),
   }))
 
   const chunks = []
@@ -2328,11 +2276,11 @@ test('official DSH runtime accepts tool schemas only with explicit AGY ownership
 test('AgyAdapter fails fast on an AGY permission request under both tool policies with actionable guidance', async () => {
   for (const toolPolicy of ['reject', 'agy-owned', 'dsh-owned']) {
     const adapter = new AgyAdapter({ toolPolicy }, {
-      runAgyProcess: async requestValue => {
+      acpTurn: legacyTurn( async requestValue => {
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'permission-test' }))
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'permission_request', permission: { kind: 'fixture' } }))
         return result()
-      },
+      }),
     })
     await assert.rejects(
       async () => {
@@ -2345,14 +2293,14 @@ test('AgyAdapter fails fast on an AGY permission request under both tool policie
 
 test('AgyAdapter maps a process output limit to a stable provider error', async () => {
   const adapter = new AgyAdapter({}, {
-    runAgyProcess: async () => ({
+    acpTurn: legacyTurn( async () => ({
       exitCode: null,
       signal: null,
       termination: 'output-limit',
       stdoutLines: [],
       stderr: '',
       durationMs: 1,
-    }),
+    })),
   })
   await assert.rejects(
     async () => {
@@ -2366,9 +2314,9 @@ test('AgyAdapter registers and streams through the official DSH LLM runtime', as
   const root = new Context()
   await root.plugin(LlmRuntime)
   root.llm.registerAdapter(['agy-runtime-test'], new AgyAdapter({}, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: '123' } },
-    ], []),
+    ], [])),
   }))
 
   const chunks = []
@@ -2388,7 +2336,7 @@ test('AgyAdapter maps a DSH Session to --conversation and sends only the new tur
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       captured.push({
         conversation: request.conversation,
         prompt: request.prompt,
@@ -2399,7 +2347,7 @@ test('AgyAdapter maps a DSH Session to --conversation and sends only the new tur
         result: { status: 'SUCCESS', response: call++ === 0 ? 'first' : 'second' },
       }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-a'
@@ -2430,11 +2378,11 @@ test('AgyAdapter maps a DSH Session to --conversation and sends only the new tur
 // edited prefix is caught before a delta prompt lands on stale context.
 test('AgyAdapter advances the history fingerprint after every successful resume turn', async () => {
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-fp' }))
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-fingerprint'
@@ -2460,13 +2408,13 @@ test('AgyAdapter abandons the old AGY conversation when the DSH history prefix w
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       captured.push({ conversation: request.conversation, prompt: request.prompt })
       request.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: `conversation-${call}` }))
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
       call += 1
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-edited'
@@ -2496,12 +2444,12 @@ test('AgyAdapter skips the fingerprint check for records written before the chai
   const captured = []
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
     sessionRegistry: registry,
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       captured.push({ conversation: request.conversation, prompt: request.prompt })
       request.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-legacy' }))
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
       return result()
-    },
+    }),
   })
 
   const legacyMessages = [
@@ -2528,9 +2476,9 @@ test('AgyAdapter applies the configured prompt content limit to a text-only turn
     promptContentLimitBytes: 204_800,
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'bounded answer' } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2549,9 +2497,9 @@ test('AgyAdapter defaults the prompt content limit to the built-in AGY text budg
     modelDiscovery: 'off',
   }, {
     logger: record => logs.push(record),
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'default answer' } },
-    ], []),
+    ], [])),
   })
 
   const chunks = []
@@ -2580,12 +2528,12 @@ function tailFixture() {
 test('AgyAdapter keeps the AGY conversation when the history front shrank and the tail anchor matches', async () => {
   const captured = []
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-tail' }))
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-tail-match'
@@ -2611,13 +2559,13 @@ test('AgyAdapter bootstraps when the history shrank but the tail anchor no longe
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: `conversation-${call}` }))
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
       call += 1
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-tail-miss'
@@ -2665,13 +2613,13 @@ test('AgyAdapter bootstraps when the history did not shrink even though the tail
     const captured = []
     let call = 0
     const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-      runAgyProcess: async requestValue => {
+      acpTurn: legacyTurn( async requestValue => {
         captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: `conversation-${call}` }))
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
         call += 1
         return result()
-      },
+      }),
     })
 
     const sessionId = `session-no-shrink-${index}`
@@ -2690,14 +2638,14 @@ test('AgyAdapter resumes the same conversation after a cancelled turn and drops 
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
       call += 1
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-cancel' }))
       if (call === 2) return { ...result(), termination: 'aborted' }
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-cancel-resume'
@@ -2743,14 +2691,14 @@ test('AgyAdapter restores regular fingerprint validation one turn after the canc
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
       call += 1
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: requestValue.conversation ?? `conversation-${call}` }))
       if (call === 2) return { ...result(), termination: 'aborted' }
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-cancel-regular'
@@ -2797,7 +2745,7 @@ test('AgyAdapter keeps resuming after a restart when the cancelled record is per
     }
     const buildAdapter = () => new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
       sessionRegistry: new SessionRegistry(new FileSessionStore({ path })),
-      runAgyProcess: runner,
+      acpTurn: legacyTurn( runner),
     })
 
     const sessionId = 'session-cancel-durable'
@@ -2841,14 +2789,14 @@ test('AgyAdapter lets a cancelled record bypass the tail-anchor verdicts', async
     const captured = []
     let call = 0
     const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-      runAgyProcess: async requestValue => {
+      acpTurn: legacyTurn( async requestValue => {
         captured.push({ conversation: requestValue.conversation, prompt: requestValue.prompt })
         call += 1
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: requestValue.conversation ?? `conversation-${call}` }))
         if (sessionId === 'session-cancel-priority' && call === 2) return { ...result(), termination: 'aborted' }
         requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: `answer-${call}` } }))
         return result()
-      },
+      }),
     })
     for await (const _chunk of adapter.stream({ ...request, sessionId, messages: [m0, m1, m2, m3, m4] })) {}
     if (sessionId === 'session-cancel-priority') {
@@ -2873,7 +2821,7 @@ test('AgyAdapter does not resurrect a deliberately deleted binding and does not 
   // absent: the ABORTED error flags an existing record, it never creates one.
   const carrierAdapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
     dshContext: trustedDshContext(),
-    runAgyProcess: async () => ({ ...result(), termination: 'aborted' }),
+    acpTurn: legacyTurn( async () => ({ ...result(), termination: 'aborted' })),
   })
   await assert.rejects((async () => {
     for await (const _chunk of carrierAdapter.stream({ ...request, sessionId: 'session-1' })) {}
@@ -2882,10 +2830,10 @@ test('AgyAdapter does not resurrect a deliberately deleted binding and does not 
 
   // A cancelled turn in full mode writes no record at all.
   const fullAdapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'full' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-full' }))
       return { ...result(), termination: 'aborted' }
-    },
+    }),
   })
   await assert.rejects((async () => {
     for await (const _chunk of fullAdapter.stream({ ...request, sessionId: 'session-full-abort' })) {}
@@ -2902,10 +2850,10 @@ test('AgyAdapter keeps a resumed AGY conversation after a one-shot timeout', asy
   const sessionId = 'session-timeout'
   const timeoutResult = { ...result(), termination: 'timeout' }
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async requestValue => {
+    acpTurn: legacyTurn( async requestValue => {
       requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'conversation-partial' }))
       return timeoutResult
-    },
+    }),
   })
 
   await assert.rejects((async () => {
@@ -2918,7 +2866,7 @@ test('AgyAdapter retries with full DSH history when AGY resumes a different conv
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       const index = call++
       captured.push({ conversation: request.conversation, prompt: request.prompt })
       request.onStdoutLine?.(JSON.stringify({
@@ -2930,7 +2878,7 @@ test('AgyAdapter retries with full DSH history when AGY resumes a different conv
         result: { status: 'SUCCESS', response: index === 2 ? 'recovered' : 'discarded' },
       }))
       return result()
-    },
+    }),
   })
 
   const sessionId = 'session-recovery'
@@ -2949,7 +2897,7 @@ test('AgyAdapter serializes same-session calls while allowing separate sessions 
   let active = 0
   let maximum = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
-    runAgyProcess: async request => {
+    acpTurn: legacyTurn( async request => {
       active += 1
       maximum = Math.max(maximum, active)
       request.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: `conversation-${request.prompt.slice(-1)}` }))
@@ -2957,7 +2905,7 @@ test('AgyAdapter serializes same-session calls while allowing separate sessions 
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
       active -= 1
       return result()
-    },
+    }),
   })
   const consume = async sessionId => {
     for await (const _chunk of adapter.stream({
@@ -2992,7 +2940,7 @@ test('AgyAdapter appends the EMPTY_RESPONSE retry hint at the prompt tail of the
     ],
   ]
   const adapter = new AgyAdapter({ model: 'gemini-test' }, {
-    runAgyProcess: async req => {
+    acpTurn: legacyTurn( async req => {
       captured.push(req)
       const events = turns.length > 1 ? turns.shift() : turns[0]
       for (const event of events) {
@@ -3000,7 +2948,7 @@ test('AgyAdapter appends the EMPTY_RESPONSE retry hint at the prompt tail of the
         req.onStdoutLine?.(JSON.stringify(event))
       }
       return result()
-    },
+    }),
   })
   const sessionRequest = { ...request, sessionId: 'sess-empty-retry' }
   await assert.rejects(async () => {
@@ -3035,9 +2983,9 @@ test('AgyAdapter main turn without a preset keeps workspace cwd and sends no sla
       model: 'gemini-test',
       workspaceRoot,
     }, {
-      runAgyProcess: fakeRunner([
+      acpTurn: legacyTurn( fakeRunner([
         { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
-      ], captured),
+      ], captured)),
     })
     // No agentPreset and default tool policy: the user turn stays on the
     // canonical workspace root and must not disable AGY's slash commands.
@@ -3054,85 +3002,12 @@ test('AgyAdapter main turn without a preset keeps workspace cwd and sends no sla
   }
 })
 
-test('AgyAdapter persistent transport without a preset keeps workspace cwd and sends no slash-command flag', async () => {
-  const fs = await import('node:fs')
-  const os = await import('node:os')
-  const path = await import('node:path')
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-agy-persistent-cwd-'))
-  const workspaceRoot = fs.realpathSync(dir)
-  try {
-    // Construct the real transport (no injected double): its options carry the
-    // cwd and argv that the persistent worker will actually use.
-    const adapter = new AgyAdapter({
-      model: 'gemini-test',
-      toolPolicy: 'reject',
-      transport: 'persistent',
-      workspaceRoot,
-    })
-    const options = adapter.persistentTransport.options
-    assert.equal(options.cwd, workspaceRoot)
-    const slashFlag = '--disable' + '-slash-commands'
-    assert(!options.args.includes(slashFlag))
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('AgyAdapter persistent request omits --mode extraArgs for agentPreset read-only', async () => {
-  const captured = []
-  const transport = {
-    request: input => {
-      captured.push(input)
-      input.onEvent?.({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })
-      return Promise.resolve({
-        requestId: 'req-read-only-extraargs',
-        sessionId: input.sessionId,
-        events: [],
-        durationMs: 10,
-        firstEventMs: 2,
-      })
-    },
-  }
-  const adapter = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'reject',
-    agentPreset: 'read-only',
-    transport: 'persistent',
-  }, { persistentTransport: transport })
-  for await (const _chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-read-only-extraargs',
-    messages: [],
-    system: 'read',
-  })) {}
-  assert.equal(captured.length, 1, 'read-only preset must still dispatch one persistent request')
-  assert.equal(captured[0].extraArgs, undefined, '--mode must never reach the persistent worker')
-  assert.ok(!JSON.stringify(captured[0]).includes('--mode'))
-
-  // Negative guard: this fixture really derives mode=plan plus the global
-  // slash-command suppression from the read-only preset, the exact combination
-  // that previously produced extraArgs=['--mode','plan'] on the persistent path.
-  const oneShotCaptured = []
-  const oneShot = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'reject',
-    agentPreset: 'read-only',
-  }, {
-    runAgyProcess: fakeRunner([
-      { event: 'result', result: { status: 'SUCCESS', response: 'ok' } },
-    ], oneShotCaptured),
-  })
-  for await (const _chunk of oneShot.stream({ ...request, messages: [], system: 'read' })) {}
-  assert.equal(oneShotCaptured[0].mode, 'plan')
-  assert.equal(oneShotCaptured[0].disableSlashCommands, true)
-})
-
 test('AgyAdapter drops harness tags that arrive only in the final response', async () => {
   const captured = []
   const adapter = new AgyAdapter({ model: 'gemini-test' }, {
-    runAgyProcess: fakeRunner([
+    acpTurn: legacyTurn( fakeRunner([
       { event: 'result', result: { status: 'SUCCESS', response: 'lead <system_message>hidden</system_message>answer' } },
-    ], captured),
+    ], captured)),
   })
 
   const chunks = []

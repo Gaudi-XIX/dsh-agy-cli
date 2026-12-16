@@ -10,14 +10,6 @@ import {
   type ProcessTermination,
 } from './process.js'
 import { redactText } from './redact.js'
-import {
-  isAgyToolEventKind,
-  type AgyToolEventCarrierShape,
-  type AgyToolEventDiagnostic,
-  type AgyToolEventRecipientClass,
-  type AgyEventCategoryCounts,
-  type AgyToolEventKind,
-} from './parser.js'
 import type { ToolPolicy } from '../provider/config.js'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import {
@@ -198,12 +190,8 @@ export interface AgyLogRecord {
   truncatedToolResultCount?: number
   historyCompacted?: boolean
   omittedMessageCount?: number
-  toolEventKind?: AgyToolEventKind
-  toolEventStreamIndex?: number
-  toolEventDiagnostic?: AgyToolEventDiagnostic
   /** True when the wrapper was intentionally aborted after a validated carrier was captured. */
   carrierAbortExpected?: boolean
-  carrierValidation?: AgyCarrierValidation
   protocolRepairAttempts?: number
   protocolRepairReason?: 'not-json' | 'arguments-invalid' | 'internal-tool-event'
   protocolFailureDetail?: AgyProtocolFailureDetail
@@ -217,7 +205,7 @@ export interface AgyLogRecord {
   eventCount: number
   toolEventCount: number
   permissionEventCount: number
-  eventCategoryCounts: Readonly<AgyEventCategoryCounts>
+  eventCategoryCounts: Readonly<Record<string, number>>
   /**
    * Which AGY process served the attempt: `persistent` reuses a warm worker for
    * this DSH session, `cold` spawned a fresh AGY process. The two paths differ by
@@ -326,11 +314,7 @@ export interface AgyTelemetry {
   truncatedToolResultCount: number | undefined
   historyCompacted: boolean
   omittedMessageCount: number
-  toolEventKind: AgyToolEventKind | undefined
-  toolEventStreamIndex: number | undefined
-  toolEventDiagnostic: AgyToolEventDiagnostic | undefined
   carrierAbortExpected: boolean
-  carrierValidation: AgyCarrierValidation | undefined
   protocolRepairAttempts: number
   protocolRepairReason: 'not-json' | 'arguments-invalid' | 'internal-tool-event' | undefined
   protocolFailureDetail: AgyProtocolFailureDetail | undefined
@@ -344,7 +328,7 @@ export interface AgyTelemetry {
   eventCount: number
   toolEventCount: number
   permissionEventCount: number
-  eventCategoryCounts: AgyEventCategoryCounts
+  eventCategoryCounts: Record<string, number>
   dispatch: AgyDispatchKind | undefined
   firstEventMs: number | undefined
   firstTextMs: number | undefined
@@ -405,11 +389,7 @@ function baseRecord(telemetry: AgyTelemetry): AgyLogRecord {
     ...(telemetry.truncatedToolResultCount === undefined ? {} : { truncatedToolResultCount: telemetry.truncatedToolResultCount }),
     ...(telemetry.historyCompacted ? { historyCompacted: true } : {}),
     ...(telemetry.omittedMessageCount === 0 ? {} : { omittedMessageCount: telemetry.omittedMessageCount }),
-    ...(telemetry.toolEventKind === undefined ? {} : { toolEventKind: telemetry.toolEventKind }),
-    ...(telemetry.toolEventStreamIndex === undefined ? {} : { toolEventStreamIndex: telemetry.toolEventStreamIndex }),
-    ...(telemetry.toolEventDiagnostic === undefined ? {} : { toolEventDiagnostic: telemetry.toolEventDiagnostic }),
     ...(telemetry.carrierAbortExpected ? { carrierAbortExpected: true } : {}),
-    ...(telemetry.carrierValidation === undefined ? {} : { carrierValidation: telemetry.carrierValidation }),
     protocolRepairAttempts: telemetry.protocolRepairAttempts,
     ...(telemetry.protocolRepairReason === undefined ? {} : { protocolRepairReason: telemetry.protocolRepairReason }),
     ...(telemetry.protocolFailureDetail === undefined ? {} : { protocolFailureDetail: telemetry.protocolFailureDetail }),
@@ -478,25 +458,6 @@ const PROCESS_DIAGNOSTIC_STAGES: readonly AgyProcessDiagnostic['stage'][] = [
   'stdout-handler',
 ]
 
-const TOOL_EVENT_CARRIER_SHAPES: readonly AgyToolEventCarrierShape[] = [
-  'not-send-message',
-  'missing-recipient',
-  'missing-message',
-  'unreadable-recipient',
-  'unreadable-message',
-  'complete',
-]
-
-const TOOL_EVENT_RECIPIENT_CLASSES: readonly AgyToolEventRecipientClass[] = [
-  'not-applicable',
-  'missing',
-  'default-api',
-  'dsh-recipient',
-  'self-conversation',
-  'other-conversation',
-  'other',
-]
-
 const CARRIER_VALIDATIONS: readonly AgyCarrierValidation[] = [
   'recipient-rejected',
   'valid-message',
@@ -538,38 +499,6 @@ function sanitizeStructuralKeys(value: unknown): string[] {
     typeof key === 'string' && TOOL_EVENT_STRUCTURAL_KEYS.has(key)
   ))
   return [...new Set(safe)].slice(0, 24)
-}
-
-function sanitizeToolEventDiagnostic(value: unknown): AgyToolEventDiagnostic | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const candidate = value as Record<string, unknown>
-  const kind = candidate.kind
-  const carrierShape = candidate.carrierShape
-  const recipientClass = candidate.recipientClass
-  if (!isAgyToolEventKind(kind)
-    || !TOOL_EVENT_CARRIER_SHAPES.includes(carrierShape as AgyToolEventCarrierShape)
-    || !TOOL_EVENT_RECIPIENT_CLASSES.includes(recipientClass as AgyToolEventRecipientClass)) {
-    return undefined
-  }
-  const safeText = (key: string): string | undefined => {
-    const text = candidate[key]
-    return typeof text === 'string' && text.length > 0 ? redactText(text, 128) : undefined
-  }
-  const eventName = safeText('eventName')
-  if (eventName === undefined) return undefined
-  const stepType = safeText('stepType')
-  const toolName = safeText('toolName')
-  return {
-    eventName,
-    kind,
-    ...(stepType === undefined ? {} : { stepType }),
-    ...(toolName === undefined ? {} : { toolName }),
-    carrierShape: carrierShape as AgyToolEventCarrierShape,
-    recipientClass: recipientClass as AgyToolEventRecipientClass,
-    topLevelKeys: sanitizeStructuralKeys(candidate.topLevelKeys),
-    stepKeys: sanitizeStructuralKeys(candidate.stepKeys),
-    toolInputKeys: sanitizeStructuralKeys(candidate.toolInputKeys),
-  }
 }
 
 function sanitizeProcessDiagnostic(value: unknown): AgyProcessDiagnostic | undefined {
@@ -616,7 +545,6 @@ export function sanitizeAgyLogRecord(record: AgyLogRecord): AgyLogRecord {
   const safeUsage = sanitizeTokenUsage(record.usage)
   const safeCumulativeUsage = sanitizeTokenUsage(record.cumulativeUsage)
   const processDiagnostic = sanitizeProcessDiagnostic(record.processDiagnostic)
-  const toolEventDiagnostic = sanitizeToolEventDiagnostic(record.toolEventDiagnostic)
   const protocolMissingRequiredKeys = safeProtocolKeyList(record.protocolMissingRequiredKeys)
   const protocolReceivedArgumentKeys = safeProtocolKeyList(record.protocolReceivedArgumentKeys)
   const sessionFingerprint = record.sessionFingerprint
@@ -658,15 +586,7 @@ export function sanitizeAgyLogRecord(record: AgyLogRecord): AgyLogRecord {
     ...(record.truncatedToolResultCount === undefined ? {} : { truncatedToolResultCount: safeNonNegativeNumber(record.truncatedToolResultCount) }),
     ...(record.historyCompacted === true ? { historyCompacted: true } : {}),
     ...(record.omittedMessageCount === undefined ? {} : { omittedMessageCount: safeNonNegativeNumber(record.omittedMessageCount) }),
-    ...(isAgyToolEventKind(record.toolEventKind) ? { toolEventKind: record.toolEventKind } : {}),
-    ...(record.toolEventStreamIndex === undefined
-      ? {}
-      : { toolEventStreamIndex: safeNonNegativeNumber(record.toolEventStreamIndex) }),
-    ...(toolEventDiagnostic === undefined ? {} : { toolEventDiagnostic }),
     ...(record.carrierAbortExpected === true ? { carrierAbortExpected: true } : {}),
-    ...(CARRIER_VALIDATIONS.includes(record.carrierValidation as AgyCarrierValidation)
-      ? { carrierValidation: record.carrierValidation as AgyCarrierValidation }
-      : {}),
     protocolRepairAttempts: safeNonNegativeNumber(record.protocolRepairAttempts ?? 0),
     ...(record.protocolRepairReason === 'not-json'
       || record.protocolRepairReason === 'arguments-invalid'
@@ -711,17 +631,7 @@ export function sanitizeAgyLogRecord(record: AgyLogRecord): AgyLogRecord {
     eventCount: record.eventCount,
     toolEventCount: record.toolEventCount,
     permissionEventCount: record.permissionEventCount,
-    eventCategoryCounts: {
-      init: record.eventCategoryCounts.init,
-      step_update: record.eventCategoryCounts.step_update,
-      checkpoint: record.eventCategoryCounts.checkpoint,
-      agent_response: record.eventCategoryCounts.agent_response,
-      result: record.eventCategoryCounts.result,
-      tool: record.eventCategoryCounts.tool,
-      permission: record.eventCategoryCounts.permission,
-      error: record.eventCategoryCounts.error,
-      unknown: record.eventCategoryCounts.unknown,
-    },
+    eventCategoryCounts: { ...record.eventCategoryCounts },
     ...(record.durationMs === undefined ? {} : { durationMs: record.durationMs }),
     ...(record.dispatch === 'cold' || record.dispatch === 'persistent' ? { dispatch: record.dispatch } : {}),
     ...(record.firstEventMs === undefined

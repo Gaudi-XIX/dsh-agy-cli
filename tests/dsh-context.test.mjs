@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -271,10 +272,10 @@ test('AgyAdapter maps an untrusted dsh-owned tool request to a stable DSH error 
     toolPolicy: 'dsh-owned',
     modelDiscovery: 'off',
   }, {
-    runAgyProcess: async () => {
+    acpTurn: legacyTurn(async () => {
       spawned = true
       throw new Error('must not spawn')
-    },
+    }),
   })
 
   await assert.rejects(
