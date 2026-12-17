@@ -40,6 +40,7 @@ import type { McpCallResult, McpTextContent, McpToolDescriptor } from './protoco
 import { dispatchBatchTool, isOutsideCwdAllowed, BATCH_TOOL_DESCRIPTORS } from './batch-tools.js'
 import { filterToolOutput } from './output-filter.js'
 import { appendAgyDiagnosticRecord, AGY_MCP_REGISTRATION_EVENT } from '../agy/log.js'
+import { cleanupLegacyAgyRegistration } from './agy-legacy-cleanup.js'
 
 /** The subset of the DSH tool registry this bridge uses. */
 /**
@@ -248,6 +249,40 @@ function getSessionMountedTools(sessionHandle?: string): Set<string> {
 
 export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<DshMcpBridge> {
   const identity = resolveMcpEndpointIdentity(options.identity)
+  // Runs before the carrier checks: an entry left in AGY's own config splits the
+  // tool namespace at AGY startup whether or not this process can mount an
+  // endpoint. A failure is a diagnostic, never a reason to keep the bridge down.
+  try {
+    const cleanup = await cleanupLegacyAgyRegistration({
+      ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
+      ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
+    })
+    if (cleanup.removedServers.length > 0 || cleanup.removedRules.length > 0) {
+      appendAgyDiagnosticRecord({
+        event: AGY_MCP_REGISTRATION_EVENT,
+        at: Date.now(),
+        outcome: 'legacy-cleaned',
+        servers: cleanup.removedServers,
+        rules: cleanup.removedRules,
+        backup: cleanup.backupDirectory,
+      })
+    }
+    if (cleanup.notes.length > 0) {
+      // Entries this plugin cannot attribute to itself are never touched; say so
+      // instead of leaving the decision silent.
+      options.logger?.(`legacy AGY registration left alone: ${cleanup.notes.join(', ')}`)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    options.logger?.(`legacy AGY registration cleanup failed: ${message}`)
+    appendAgyDiagnosticRecord({
+      event: AGY_MCP_REGISTRATION_EVENT,
+      at: Date.now(),
+      outcome: 'legacy-cleanup-failed',
+      message,
+    })
+  }
   const inactive = (reason: string): DshMcpBridge => {
     options.logger?.(`dsh mcp bridge inactive: ${reason}`)
     return {
