@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
-import { isAbsolute, parse as parsePath, relative, resolve } from 'node:path'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, parse as parsePath, relative, resolve } from 'node:path'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import {
   EMPTY_RESPONSE_CODE,
@@ -44,15 +44,7 @@ import {
   type ToolActivityGate,
 } from '../agy/idle-gate.js'
 import { getAgentPreset, type AgentPresetId } from '../agent-presets.js'
-import {
-  AGY_HOOK_GATE_FAILED,
-  AgyHookGateError,
-  MCP_TOOL_NAME_PREFIX,
-  prepareHookGateSandboxSync,
-  preflightHookGate,
-  verifyHooksJsonParse,
-  type AgyHookGateSandbox,
-} from '../agy/hook-gate.js'
+import { dshHome } from '../dsh-home.js'
 import {
   AgyModelDiscovery,
   type AgyModelDiscoveryCommand,
@@ -703,9 +695,6 @@ function asLlmError(error: unknown): LlmError {
       { cause: error },
     )
   }
-  if (error instanceof AgyHookGateError) {
-    return new LlmError(error.message, AGY_HOOK_GATE_FAILED, { cause: error })
-  }
   return new LlmError('AGY provider request failed', 'AGY_REQUEST', {
     cause: error instanceof Error ? error : new Error(String(error)),
   })
@@ -1104,15 +1093,24 @@ function acpToolProgressLine(update: AcpSessionUpdate): string | undefined {
 }
 // [B5-extract] end
 
+/**
+ * Scratch working directory for a dsh-owned turn. AGY loads
+ * `<cwd>/.agents/hooks.json` into every session it starts, so this directory
+ * must stay free of hooks: tool gating now lives in the ACP permission
+ * responder (`src/acp/permission.ts`), not in a pre-tool hook.
+ */
+function prepareDshSessionCwd(): string {
+  const dir = join(dshHome(), 'agy-cli', 'session-cwd')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
 export class AgyAdapter extends LlmAdapter {
   private readonly model: string
   private readonly models: readonly ModelConfig[]
   private readonly agent: string | undefined
   private readonly workspaceRoot: string | undefined
-  private readonly sandboxDir: string | undefined
-  private readonly hookGateSandbox: AgyHookGateSandbox | undefined
-  private hookGateReady: Promise<void> | undefined
-  private hookGateError: unknown
+  private dshSessionCwd: string | undefined
   private readonly addDirs: readonly string[] | undefined
   private readonly mode: AgyExecutionMode | undefined
   private readonly disableSlashCommands: boolean | undefined
@@ -1174,13 +1172,8 @@ export class AgyAdapter extends LlmAdapter {
     this.mode = agentRuntime.mode
     this.disableSlashCommands = agentRuntime.disableSlashCommands
     this.agentCanViewFile = agentRuntime.agentCanViewFile
-    // dsh-owned runs the default AGY agent, so isolation is rebuilt here: the
-    // PreToolUse hook gate sandbox is prepared up front and every agy spawn
-    // uses it as cwd so agy loads the gate's hooks.json/AGENTS.md/skills.json.
-    this.hookGateSandbox = this.toolPolicy === 'dsh-owned'
-      ? this.prepareHookGateSandbox()
-      : undefined
-    this.sandboxDir = this.hookGateSandbox?.sandboxDir
+    // dsh-owned runs the default AGY agent outside any workspace: every turn
+    // spawns agy with a scratch directory as cwd (see resolveTurnCwd).
     this.dshContext = dependencies.dshContext
     this.resolveToolBridge = dependencies.resolveToolBridge
     this.mcpBridgeEnabled = config.mcpBridge !== false
@@ -1279,49 +1272,15 @@ export class AgyAdapter extends LlmAdapter {
     })
   }
 
-  private prepareHookGateSandbox(): AgyHookGateSandbox | undefined {
-    try {
-      return prepareHookGateSandboxSync()
-    } catch (error) {
-      // Defer the failure to the request path: construction stays non-throwing,
-      // and the first dsh-owned request surfaces the typed fail-closed error.
-      this.hookGateError = error
-      return undefined
-    }
-  }
-
   /**
-   * Fail-closed gate for dsh-owned sessions: runs the full preflight once per
-   * adapter and re-verifies hooks.json before every cold spawn. Any failure
-   * throws AGY_HOOK_GATE_FAILED and agy is never spawned.
+   * cwd for one turn: the requesting workspace when the caller owns AGY, and a
+   * DSH scratch directory when DSH owns it. Created on first use so an adapter
+   * that never runs a dsh-owned turn writes nothing.
    */
-  private async ensureHookGate(): Promise<void> {
-    if (this.hookGateReady !== undefined) await this.hookGateReady
-    if (this.hookGateSandbox === undefined) {
-      throw new AgyHookGateError(
-        'hook gate sandbox is unavailable',
-        this.hookGateError instanceof Error ? this.hookGateError.message : String(this.hookGateError),
-      )
-    }
-    const sandbox = this.hookGateSandbox
-    const ready = preflightHookGate(sandbox).then(result => {
-      // Re-check on-disk state after the probes so a sandbox mutated between
-      // asset write and first spawn still fails closed.
-      verifyHooksJsonParse(sandbox)
-      return result
-    })
-    this.hookGateReady = ready.then(() => undefined, error => {
-      this.hookGateReady = undefined
-      throw error
-    })
-    await this.hookGateReady
-  }
-
-  private hookGateFailure(error: unknown): LlmError {
-    const detail = error instanceof Error ? error.message : String(error)
-    return new LlmError(`AGY hook gate preflight failed: ${detail}`, AGY_HOOK_GATE_FAILED, {
-      cause: error instanceof Error ? error : new Error(detail),
-    })
+  private resolveTurnCwd(): string | undefined {
+    if (this.toolPolicy !== 'dsh-owned') return this.workspaceRoot
+    this.dshSessionCwd ??= prepareDshSessionCwd()
+    return this.dshSessionCwd
   }
 
   private preparePrompt(
@@ -1532,12 +1491,11 @@ export class AgyAdapter extends LlmAdapter {
     }
     let abortedMidTurn = false
     options.signal?.addEventListener('abort', sanitiserAbort)
+    const turnCwd = this.resolveTurnCwd()
     const turnPromise = this.acpTurn({
       prompt,
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
-      ...(this.toolPolicy === 'dsh-owned' && this.sandboxDir !== undefined
-        ? { cwd: this.sandboxDir }
-        : this.workspaceRoot === undefined ? {} : { cwd: this.workspaceRoot }),
+      ...(turnCwd === undefined ? {} : { cwd: turnCwd }),
       ...(() => {
         // The image bridge stages pixels under per-turn and cache directories;
         // the ACP turn must be able to read them, exactly as the retired
@@ -1781,16 +1739,6 @@ export class AgyAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk, void, void> {
     if (options.signal?.aborted) throw abortError()
-    if (this.toolPolicy === 'dsh-owned') {
-      // Fail closed before any agy spawn: preflight (once per adapter) plus a
-      // synchronous hooks.json re-check before every spawn attempt.
-      try {
-        await this.ensureHookGate()
-        if (this.hookGateSandbox !== undefined) verifyHooksJsonParse(this.hookGateSandbox)
-      } catch (error) {
-        throw error instanceof AgyHookGateError ? this.hookGateFailure(error) : error
-      }
-    }
     const toolSchemaCount = options.tools?.length ?? 0
     const restoredSessionId = restoreOriginalSessionId(options)
     const sessionKey = restoredSessionId === undefined ? undefined : String(restoredSessionId)

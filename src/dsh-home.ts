@@ -1,8 +1,8 @@
 /**
  * Thrown when `DSH_HOME` is missing or blank. The desktop shell and the
  * installer export it; a process that cannot see it must not guess `~/.dsh`,
- * because that guess writes hook-gate sandboxes, runtime overrides and session
- * maps into the user's C: drive profile.
+ * because that guess writes the dsh-owned session cwd, session maps and
+ * diagnostics into the user's C: drive profile.
  */
 export class DshHomeUnresolvedError extends Error {
   readonly code = 'DSH_HOME_UNRESOLVED'

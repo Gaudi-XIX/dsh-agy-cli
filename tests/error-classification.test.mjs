@@ -1,19 +1,8 @@
 import assert from 'node:assert/strict'
-import { legacyTurn } from './helpers/legacy-acp-turn.mjs'
 import test from 'node:test'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { AgyAdapter } from '../lib/provider/agy.js'
 import { accountIneligibilityLine, classifyAgyFailure, MAX_RETRY_AFTER_MS, parseAgyRetryAfterMs } from '../lib/agy/errors.js'
-
-function processResult(stderr = '', exitCode = 0, termination = exitCode === 0 ? 'completed' : 'non-zero') {
-  return {
-    exitCode,
-    signal: null,
-    termination,
-    stdoutLines: [],
-    stderr,
-    durationMs: 1,
-  }
-}
 
 function request() {
   return {
@@ -169,85 +158,53 @@ test('classifyAgyFailure makes long quota reset windows terminal but keeps short
   }
 })
 
-test('AgyAdapter maps an AGY error event to a stable auth code', async () => {
+test('AgyAdapter maps a non-end_turn ACP stop reason to AGY_STATUS', async () => {
+  // ACP carries no error_message/result events: agy settles a prompt with a
+  // stop reason, and anything other than end_turn is a failed turn.
   const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'error_message',
-        error_message: { code: 'AUTH_REQUIRED', message: 'authentication required' },
-      }))
-      return processResult()
-    }),
+    acpTurn: async () => ({ sessionId: 'acp-session-1', created: true, stopReason: 'max_turn_requests' }),
   })
   await assert.rejects(
     async () => {
       for await (const _chunk of adapter.stream(request())) {}
     },
-    error => error.code === 'AUTH',
+    error => error.code === 'AGY_STATUS',
   )
 })
 
-test('AgyAdapter maps status and stderr details without exposing raw classification to logs', async () => {
-  const statusAdapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'QUOTA_EXCEEDED' } }))
-      return processResult()
-    }),
-  })
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of statusAdapter.stream(request())) {}
-    },
-    error => error.code === 'QUOTA',
-  )
-
+test('AgyAdapter logs the classified code without exposing raw agent detail', async () => {
   const logs = []
-  const stderrAdapter = new AgyAdapter({}, {
+  const adapter = new AgyAdapter({}, {
     logger: record => logs.push(record),
-    acpTurn: legacyTurn(async () => processResult('model gemini-test not found\n', 1)),
+    acpTurn: async () => ({ sessionId: 'acp-session-2', created: true, stopReason: 'refusal' }),
   })
   await assert.rejects(
     async () => {
-      for await (const _chunk of stderrAdapter.stream(request())) {}
+      for await (const _chunk of adapter.stream(request())) {}
     },
-    error => error.code === 'MODEL_NOT_FOUND',
+    error => error.code === 'AGY_STATUS',
   )
-  assert.equal(logs.at(-1)?.errorCode, 'MODEL_NOT_FOUND')
+  assert.equal(logs.at(-1)?.errorCode, 'AGY_STATUS')
   assert.equal(Object.hasOwn(logs.at(-1) ?? {}, 'stderr'), false)
 })
 
-test('AgyAdapter keeps the text a failed turn already streamed and parks the reason as a reasoning annotation', async () => {
-  // Real shape from the seven failed turns on 2026-10-15: AGY streamed hundreds
-  // of deltas, then closed with status ERROR, a placeholder `response`, and its
-  // own reason under `error`. Throwing here made the host roll the stream back
-  // and replay the turn five times against the same broken context.
+test('AgyAdapter keeps the text a failed turn already streamed and parks the stop reason as a reasoning annotation', async () => {
+  // Real shape from the seven failed turns on 2026-10-15: text streamed in full,
+  // then the turn closed as a failure. Throwing here made the host roll the
+  // stream back and replay the turn five times against the same broken context.
   const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'step_update',
-        step_update: { step_type: 'agent_response', text_delta: 'first half of the answer' },
-      }))
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'step_update',
-        step_update: { step_type: 'agent_response', text_delta: ' and the rest' },
-      }))
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'result',
-        result: {
-          status: 'ERROR',
-          response: '(no content)',
-          error: 'API error (attempt 2): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal/streamGenerateContent?alt=sse": EOF',
-        },
-      }))
-      return processResult('', 0)
-    }),
+    acpTurn: async requestValue => {
+      requestValue.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first half of the answer' } })
+      requestValue.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' and the rest' } })
+      return { sessionId: 'acp-session-3', created: true, stopReason: 'refusal' }
+    },
   })
   const chunks = []
   for await (const chunk of adapter.stream(request())) chunks.push(chunk)
   const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
   assert.equal(text, 'first half of the answer and the rest')
   const reasoning = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
-  assert.match(reasoning, /^\[agy 过程流\]\n\n\[agy finished with error\] API error \(attempt 2\)/)
+  assert.match(reasoning, /^\[agy 过程流\]\n\n\[agy finished with error\] refusal/)
   assert.equal(chunks.at(-1)?.type, 'finish')
   assert.equal(chunks.at(-1)?.reason.kind, 'stop')
 })
@@ -256,91 +213,43 @@ test('AgyAdapter still throws when a failed turn delivered no text at all', asyn
   // A bare failure with nothing streamed: no partial answer to keep, so the
   // host must see the error and decide whether to retry.
   const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'result',
-        result: { status: 'ERROR', response: '(no content)', error: 'Eligibility check failed: unexpected EOF' },
-      }))
-      return processResult('', 0)
-    }),
+    acpTurn: async () => ({ sessionId: 'acp-session-4', created: true, stopReason: 'refusal' }),
   })
   await assert.rejects(
     async () => {
       for await (const _chunk of adapter.stream(request())) {}
     },
-    error => error.code === 'TRANSPORT',
+    error => error.code === 'AGY_STATUS',
   )
 })
 
-test('AgyAdapter classifies a result-carried AGY_ERROR trailer as a retryable transport flake', async () => {
-  // Real shape from session-efbe73bb turn 9: AGY puts the proxy-cut reason
-  // under result.error, self-labelled retryable. When the process exits 3
-  // with that text on stderr, processFailure classifies it first; this case
-  // pins the result-event path (exit 0, status ERROR, reason under result.error).
-  const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'result',
-        result: {
-          status: 'ERROR',
-          error: 'error: API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": EOF\nAGY_ERROR: {"short_error":"API error (attempt 1): request failed","retryable":true,"error_id":"458a609b-3"}',
-        },
-      }))
-      return processResult('', 0)
-    }),
-  })
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream(request())) {}
-    },
-    error => error.code === 'TRANSPORT',
-  )
-})
-
-test('AgyAdapter classifies exit-3 stderr with a proxy-cut reason as a retryable transport flake', async () => {
-  // session-efbe73bb turn 10: read tcp ->127.0.0.1:12450 wsarecv forcibly closed.
-  const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async () => processResult('error: API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 127.0.0.1:4891->127.0.0.1:12450: wsarecv: An existing connection was forcibly closed by the remote host.\n', 3)),
-  })
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream(request())) {}
-    },
-    error => error.code === 'TRANSPORT',
-  )
-})
-
-test('AgyAdapter keeps process, parser, status, and empty-response codes stable', async () => {
+test('AgyAdapter keeps timeout, abort, status, and empty-response codes stable', async () => {
   const cases = [
     {
       expected: 'TIMEOUT',
-      run: async () => processResult('', null, 'timeout'),
+      acpTurn: async () => {
+        throw new LlmError('AGY request exceeded the configured wall-clock timeout', 'TIMEOUT')
+      },
     },
     {
       expected: 'ABORTED',
-      run: async () => processResult('', null, 'aborted'),
-    },
-    {
-      expected: 'AGY_PARSE',
-      run: async requestValue => {
-        requestValue.onStdoutLine?.('not-json')
-        return processResult()
+      acpTurn: async () => {
+        const aborted = new Error('AGY request aborted by caller')
+        aborted.name = 'AbortError'
+        throw aborted
       },
     },
     {
       expected: 'AGY_STATUS',
-      run: async requestValue => {
-        requestValue.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'FAILED' } }))
-        return processResult()
-      },
+      acpTurn: async () => ({ sessionId: 'acp-session-5', created: true, stopReason: 'refusal' }),
     },
     {
       expected: 'EMPTY_RESPONSE',
-      run: async () => processResult(),
+      acpTurn: async () => ({ sessionId: 'acp-session-6', created: true, stopReason: 'end_turn' }),
     },
   ]
   for (const item of cases) {
-    const adapter = new AgyAdapter({}, { acpTurn: legacyTurn(item.run)})
+    const adapter = new AgyAdapter({}, { acpTurn: item.acpTurn })
     await assert.rejects(
       async () => {
         for await (const _chunk of adapter.stream(request())) {}
@@ -350,29 +259,17 @@ test('AgyAdapter keeps process, parser, status, and empty-response codes stable'
   }
 })
 
-test('AgyAdapter delivers partial answer when timeout occurs after streaming text', async () => {
+test('AgyAdapter delivers partial answer when the turn fails after streaming text', async () => {
   const adapter = new AgyAdapter({}, {
-    acpTurn: legacyTurn(async requestValue => {
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'step_update',
-        step_update: { step_type: 'agent_response', text_delta: 'partial text before timeout' },
-      }))
-      return {
-        exitCode: null,
-        signal: null,
-        termination: 'timeout',
-        stdoutLines: [],
-        stderr: '',
-        durationMs: 1000,
-      }
-    }),
+    acpTurn: async requestValue => {
+      requestValue.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial text before timeout' } })
+      throw new LlmError('AGY request exceeded the configured wall-clock timeout', 'TIMEOUT')
+    },
   })
   const chunks = []
   for await (const chunk of adapter.stream(request())) chunks.push(chunk)
   const text = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
   assert.equal(text, 'partial text before timeout')
-  const reasoning = chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text).join('')
-  assert.match(reasoning, /AGY request exceeded the configured wall-clock timeout/)
   assert.equal(chunks.at(-1)?.type, 'finish')
   assert.equal(chunks.at(-1)?.reason.kind, 'stop')
 })
