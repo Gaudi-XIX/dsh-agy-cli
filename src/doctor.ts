@@ -4,6 +4,7 @@ import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { splitModelEffort } from './agy/effort.js'
+import { AGY_DIAGNOSTIC_LOG_PATH } from './agy/log.js'
 import { resolveDshHomeEnv } from './dsh-home.js'
 import { redactText } from './agy/redact.js'
 import {
@@ -198,8 +199,65 @@ export interface DoctorOptions extends ProviderDiagnosticOptions {
   runProfileCommand?: ProfileDiagnosticOptions['runCommand'] | undefined
 }
 
+const PERMISSION_DENIAL_WINDOW = 20
+
+export interface DoctorPermissionDenial {
+  at?: string | undefined
+  tool?: string | undefined
+  kind?: string | undefined
+  reason?: string | undefined
+}
+
+export interface DoctorPermissionSummary {
+  /** `acp.permission` records the scan read, so a 0 can be told from "no log". */
+  examined: number
+  /** Most recent denials, newest last, capped at `PERMISSION_DENIAL_WINDOW`. */
+  denials: DoctorPermissionDenial[]
+}
+
+/**
+ * Recent ACP permission denials, read from the diagnostic log the responder
+ * already appends to (`src/acp/permission.ts`). A missing log means no decision
+ * has been recorded yet: a reading, not an error.
+ */
+export function readRecentAgyPermissionDenials(
+  logPath: string = AGY_DIAGNOSTIC_LOG_PATH,
+  window = PERMISSION_DENIAL_WINDOW,
+): DoctorPermissionSummary {
+  let text: string
+  try {
+    text = readFileSync(logPath, 'utf8')
+  } catch {
+    return { examined: 0, denials: [] }
+  }
+  let examined = 0
+  const denials: DoctorPermissionDenial[] = []
+  for (const line of text.split('\n')) {
+    if (!line.includes('"acp.permission"')) continue
+    let record: Record<string, unknown>
+    try {
+      const parsed: unknown = JSON.parse(line)
+      if (typeof parsed !== 'object' || parsed === null) continue
+      record = parsed as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (record.event !== 'acp.permission') continue
+    examined += 1
+    if (record.decision !== 'deny') continue
+    denials.push({
+      ...(typeof record.at === 'string' ? { at: record.at } : {}),
+      ...(typeof record.tool === 'string' ? { tool: record.tool } : {}),
+      ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
+      ...(typeof record.reason === 'string' ? { reason: record.reason } : {}),
+    })
+  }
+  return { examined, denials: denials.slice(-window) }
+}
+
 export interface DoctorResult extends ProviderDiagnosticResult {
   profile?: ProfileDiagnosticResult | undefined
+  permission: DoctorPermissionSummary
 }
 
 function killProcessTree(child: ReturnType<typeof spawn>): void {
@@ -1050,6 +1108,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   return {
     ...providerResult,
     ok: allErrors.length === 0,
+    permission: readRecentAgyPermissionDenials(),
     ...(profileResult === undefined ? {} : { profile: profileResult }),
     errors: allErrors,
   }
@@ -1089,9 +1148,15 @@ export function formatDoctorHuman(result: DoctorResult): string {
   }
 
   lines.push(
-    `provider: ${result.configuration.provider}; agent=${result.configuration.agent}; defaultModel=${result.configuration.defaultModel}; toolPolicy=${result.configuration.toolPolicy}; transport=${(result.configuration as any).transport ?? 'one-shot'}`,
+    `provider: ${result.configuration.provider}; agent=${result.configuration.agent}; defaultModel=${result.configuration.defaultModel}; toolPolicy=${result.configuration.toolPolicy}`,
   )
-  lines.push(`transport: persistentIdleTtlMs=${(result.configuration as any).persistentIdleTtlMs ?? 30000}; readyTimeout=${(result.configuration as any).persistentReadyTimeoutMs ?? 10000}; fallback=${(result.configuration as any).persistentFallback ?? 'before-accept'}`)
+  lines.push('transport: acp-stdio (agy acp --stdio, one child per turn)')
+  lines.push(
+    `permission: ${result.permission.denials.length} deny in last ${result.permission.examined} acp.permission decision(s)`,
+  )
+  for (const denial of result.permission.denials) {
+    lines.push(`- ${denial.at ?? 'unknown-time'} ${denial.tool ?? '(unnamed)'}/${denial.kind ?? 'unknown-kind'}: ${denial.reason ?? 'no reason'}`)
+  }
   lines.push(`models: ${result.models.map(m => `${m.id} (${m.name})`).join(', ') || 'none'}`)
   lines.push(
     `modelCatalog: source=${result.modelCatalog.source}; stale=${result.modelCatalog.stale}; warningCode=${result.modelCatalog.warningCode ?? 'none'}`,

@@ -22,9 +22,9 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 0.7.0 bundle 默认使用 `dsh-owned`：AGY 只接收 bounded prompt contract 并返回经本地严格校验的 DSH tool call，文件、shell、网络和 MCP 仍由 DSH ToolRuntime、sandbox 与 approval 执行。Provider 不直接调用 `ctx.tools.execute()`，也不复制 DSH 权限开关。
 
-## dsh-owned 隔离机制（默认 Agent + hook 门禁）
+## dsh-owned 隔离机制（默认 Agent + ACP 权限应答器）
 
-`dsh-owned` 不再传 `--agent dsh-agy-mcp-executor`（AGY ≥ 1.5.17 起自定义 Agent 按 4 倍配额计费）。隔离改由「PreToolUse hook 门禁沙箱」重建：adapter 在 `<DSH_HOME>/agy-cli/sandbox-v1/` 写入 `.agents/hooks.json`（PreToolUse `*` matcher → `tool-gate.cmd`/`tool-gate.mjs`）、桥接说明 `AGENTS.md` 与空的 `.agents/skills.json`，并把 AGY 进程 cwd 指到该沙箱。gate 脚本 deny-by-default：仅工具名以 `mcp_dsh_` 前缀开头的 DSH MCP 工具放行（AGY 1.5.28 起 MCP 工具按 `mcp_<server>_<tool>` 逐个注入成一等工具，server 绑定已编进工具名，调用参数里不再有 server 字段），其余 AGY 内置工具（shell、文件、浏览器、subagent 等）一律拒绝；gate 异常以非零退出 fail closed，应用层 preflight（hooks.json 可解析 + 合成探针）兜住 AGY 对坏 hooks.json fail-open 的缺口。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime。image-view 实验路径保留自有 `--agent dsh-agy-image-view` 模板，不在门禁范围内。
+`dsh-owned` 不挂自定义 Agent 模板（AGY ≥ 1.5.17 起 `--agent` 会话按 4 倍配额计费），跑 AGY 默认 Agent（1x 配额）。工具边界改由 ACP 权限应答器单点裁决：AGY 以 `agy acp --stdio` 起会话后，每个需要确认的工具调用都走 `session/request_permission`，`src/acp/permission.ts` 的应答器按白名单回答——`call_mcp_tool` 且 `ServerName` 以 `dsh` 开头时 allow；`read_file` 落在 AGY MCP 缓存目录（`<agy 数据根>/mcp/`）或会话 `additionalDirectories`（图片暂存目录走这里）内时 allow；其余 AGY 内置工具（shell、浏览器、subagent 等）一律 deny，fail-closed，不把决定权交回 AGY 默认放行。adapter 把会话 `cwd` 钉到 `<DSH_HOME>/agy-cli/session-cwd`，该目录刻意不放 `.agents/hooks.json`：PreToolUse hook 门禁与 `AGY_HOOK_GATE_FAILED` 已随旧 print 传输退役，ACP 会话里 hooks 不再承担门禁职责。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime——桥以 `session/new` 的 `mcpServers`（server 名固定 `dsh`）in-band 传入，不再写 `~/.gemini/config/mcp_config.json`。
 
 ## dsh-owned 会话回查契约（session id 形态规范化）
 
@@ -55,7 +55,7 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 | DSH 原生工具 schema（显式 AGY-owned） | `GenerateOptions.tools` | schema 仅属于 DSH 上下文入口 | 忽略 schema，只发送文本，不生成 DSH tool chunk | AGY |
 | AGY 内置工具调用 | `step_update.step_type=tool` | AGY 自己调用工具 | 作为内部事件透传给解析层，不生成 DSH tool chunk | AGY |
 | AGY 工具结果 | AGY `tool` step 后续状态 | AGY 内部消费 | 不暴露为 DSH tool result | AGY |
-| 权限请求 | `permission_request` 或 permission step | 等待用户批准 | 立即终止并返回 `PERMISSION_REQUIRED` | 用户/未来 UI |
+| 权限请求 | ACP `session/request_permission` | 等待批准 | 应答器按白名单 allow / deny 并回 `selected`，不终止会话 | Provider（`src/acp/permission.ts`） |
 | 工具错误 | tool step `state=ERROR` | AGY 继续或结束 | 保留 AGY 状态，最终按 result/exit 映射 | AGY |
 | 会话并发 | DSH `sessionId` | AGY conversation | 同 Session 串行，不同 Session 并发 | Provider |
 
@@ -63,7 +63,7 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 1. Provider 不自动传 `--dangerously-skip-permissions`。
 2. 默认 `toolPolicy: reject` 时，DSH 传入非空 `tools` 在启动 AGY 前失败；显式 `dsh-owned` 才启用桥接，`agy-owned` 仅是 legacy AGY 执行路径。
-3. 检测到权限请求时终止 AGY 子进程，避免 headless 进程无限等待。
+3. 权限请求由 ACP `session/request_permission` 应答器单点裁决：只有 DSH MCP 工具与会话附加目录内的 `read_file` 放行，其余 deny；不终止 AGY 子进程，也不靠 hook 拦截。
 4. AGY 工具事件只作为外部数据解析，不信任其中的路径、命令或参数。
 5. `agy-owned` 不等于工具桥接；不能通过“把 AGY 工具名伪装成 DSH tool-call”实现。
 

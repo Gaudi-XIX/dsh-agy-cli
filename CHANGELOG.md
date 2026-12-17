@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **传输层迁移到 ACP（`agy acp --stdio`）**（`src/acp/`、`src/provider/agy.ts`、`src/mcp/`、`src/session/`）：删除 print／stream-json 双传输与 persistent worker 池、PreToolUse hook 门禁，连同 10 个旧测试档一起退役；每轮改由 ACP 会话驱动（`initialize` + `session/new` 或 `session/resume` + `session/prompt`），续接 id 落 `agySessionId`，resume 失败降级为新建会话并全量重放，取消映射为 `ABORTED` 不触发降级。
+- **内置工具过滤改由 ACP 权限应答器接管**（`src/acp/permission.ts`）：`session/request_permission` 单点裁决，allow 仅 `call_mcp_tool`（ServerName 前缀 `dsh`）与会话 `additionalDirectories`／AGY MCP 缓存目录内的 `read_file`，其余一律 deny；`dsh-owned` 会话 cwd 改为 `<DSH_HOME>/agy-cli/session-cwd`（不再放 hooks）。
+- **MCP 挂载改为 in-band `mcpServers`**（`src/mcp/agy-registration.ts`、`src/mcp/agy-legacy-cleanup.ts`、`src/mcp/bridge.ts`）：不再读写 `~/.gemini/config/mcp_config.json`，`session/new` 直接携带 server（名固定 `dsh`）；旧注册表里带 `dsh-agy-cli` 所有权标记的条目由 cleanup 备份后清理，`diff --name-status` 里 `agy-registration.ts` 的写路径随之收缩为只读查询与模板目录解析。
+- **doctor 增加最近 20 条 ACP 权限 deny 自检**（`src/doctor.ts`）：读诊断日志里的 `acp.permission` 记录，0 条时显示 0 条而不是报错；同时移除打印里 persistent 传输的遗留字段。
+
+### Fixed
+
+- **构建前先清 `lib/`**（`package.json`）：`npm run build` 自清旧产物，避免已删除模块残留在 `lib/` 造成假绿（此前一次全量测试因此虚报 711/711）。
+
 ## [0.19.5] - 2026-12-12
 
 ### Added
