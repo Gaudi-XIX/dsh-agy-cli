@@ -27,7 +27,8 @@ const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
 interface PersistedRecord {
   readonly sessionId: string
-  readonly conversationId: string
+  readonly agySessionId?: string
+  readonly conversationId?: string
   readonly updatedAt: number
   readonly chainHash?: string
   readonly messageCount?: number
@@ -37,7 +38,7 @@ interface PersistedRecord {
   readonly cancelled?: boolean
 }
 
-/** Default location for the durable `sessionId -> AGY conversationId` map. */
+/** Default location for the durable `sessionId -> agySessionId` map. */
 export function defaultSessionStorePath(): string {
   return join(dshHome(), 'agy-cli', 'sessions.json')
 }
@@ -55,10 +56,11 @@ export function resolveSessionStorePath(configured: string | undefined): string 
 function isRecord(value: unknown): value is PersistedRecord {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Record<string, unknown>
+  const bound = (typeof record.agySessionId === 'string' && record.agySessionId.length > 0)
+    || (typeof record.conversationId === 'string' && record.conversationId.length > 0)
   return typeof record.sessionId === 'string'
     && record.sessionId.length > 0
-    && typeof record.conversationId === 'string'
-    && record.conversationId.length > 0
+    && bound
     && typeof record.updatedAt === 'number'
     && Number.isFinite(record.updatedAt)
 }
@@ -83,7 +85,12 @@ function parsePersisted(text: string): Map<string, SessionRecord> {
     if (!isRecord(entry)) continue
     records.set(entry.sessionId, {
       sessionId: entry.sessionId,
-      conversationId: entry.conversationId,
+      ...(typeof entry.agySessionId === 'string' && entry.agySessionId.length > 0
+        ? { agySessionId: entry.agySessionId }
+        : {}),
+      ...(typeof entry.conversationId === 'string' && entry.conversationId.length > 0
+        ? { conversationId: entry.conversationId }
+        : {}),
       updatedAt: entry.updatedAt,
       ...(typeof entry.chainHash === 'string' && typeof entry.messageCount === 'number'
         ? {
@@ -102,7 +109,7 @@ function parsePersisted(text: string): Map<string, SessionRecord> {
 }
 
 /**
- * Durable `DSH sessionId -> AGY conversationId` map.
+ * Durable `DSH sessionId -> agySessionId` map.
  *
  * The in-memory store was the reason a long conversation re-sent its entire
  * history: AGY keeps every conversation on disk (`--conversation <id>` resumes
@@ -178,11 +185,11 @@ export class FileSessionStore implements SessionStore {
     return record === undefined ? undefined : { ...record }
   }
 
-  set(sessionId: string, conversationId: string, fingerprint?: SessionFingerprint): SessionRecord {
+  set(sessionId: string, agySessionId: string, fingerprint?: SessionFingerprint): SessionRecord {
     const records = this.load()
     const record: SessionRecord = {
       sessionId,
-      conversationId,
+      agySessionId,
       updatedAt: this.now(),
       ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }), ...(fingerprint.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: fingerprint.pruneProjectionHash }), ...(fingerprint.toolResultTextLength === undefined ? {} : { toolResultTextLength: fingerprint.toolResultTextLength }) }),
     }
@@ -207,7 +214,8 @@ export class FileSessionStore implements SessionStore {
       : undefined)
     records.set(sessionId, {
       sessionId,
-      conversationId: existing.conversationId,
+      ...(existing.agySessionId === undefined ? {} : { agySessionId: existing.agySessionId }),
+      ...(existing.conversationId === undefined ? {} : { conversationId: existing.conversationId }),
       updatedAt: this.now(),
       ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }), ...(effective.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: effective.pruneProjectionHash }), ...(effective.toolResultTextLength === undefined ? {} : { toolResultTextLength: effective.toolResultTextLength }) }),
       cancelled: true,

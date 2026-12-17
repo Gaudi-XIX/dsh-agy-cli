@@ -1,6 +1,17 @@
 export interface SessionRecord {
   readonly sessionId: string
-  readonly conversationId: string
+  /**
+   * AGY session id issued by `session/new`, and the only value a later turn
+   * may pass to `session/resume`. Records written before the ACP transport
+   * carry no value here, which makes them unbound: their next turn creates a
+   * fresh session and replays the full DSH history.
+   */
+  readonly agySessionId?: string
+  /**
+   * Read-only legacy field: the stream-json era conversation id. Nothing
+   * writes it any more, and it never authorises a resume.
+   */
+  readonly conversationId?: string
   readonly updatedAt: number
   /**
    * Fingerprint of the DSH history this conversation already holds, as
@@ -47,7 +58,7 @@ export interface SessionFingerprint {
 
 export interface SessionStore {
   get(sessionId: string): SessionRecord | undefined
-  set(sessionId: string, conversationId: string, fingerprint?: SessionFingerprint): SessionRecord
+  set(sessionId: string, agySessionId: string, fingerprint?: SessionFingerprint): SessionRecord
   /**
    * Flag an existing record as cancelled (previous turn aborted). Updates
    * only: a missing record is a no-op returning false, so a deliberately
@@ -68,10 +79,10 @@ export class InMemorySessionStore implements SessionStore {
     return record === undefined ? undefined : { ...record }
   }
 
-  set(sessionId: string, conversationId: string, fingerprint?: SessionFingerprint): SessionRecord {
+  set(sessionId: string, agySessionId: string, fingerprint?: SessionFingerprint): SessionRecord {
     const record: SessionRecord = {
       sessionId,
-      conversationId,
+      agySessionId,
       updatedAt: Date.now(),
       ...(fingerprint === undefined ? {} : { chainHash: fingerprint.chainHash, messageCount: fingerprint.messageCount, ...(fingerprint.tailHashes === undefined ? {} : { tailHashes: fingerprint.tailHashes }), ...(fingerprint.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: fingerprint.pruneProjectionHash }), ...(fingerprint.toolResultTextLength === undefined ? {} : { toolResultTextLength: fingerprint.toolResultTextLength }) }),
     }
@@ -87,7 +98,8 @@ export class InMemorySessionStore implements SessionStore {
       : undefined)
     const record: SessionRecord = {
       sessionId,
-      conversationId: existing.conversationId,
+      ...(existing.agySessionId === undefined ? {} : { agySessionId: existing.agySessionId }),
+      ...(existing.conversationId === undefined ? {} : { conversationId: existing.conversationId }),
       updatedAt: Date.now(),
       ...(effective === undefined ? {} : { chainHash: effective.chainHash, messageCount: effective.messageCount, ...(effective.tailHashes === undefined ? {} : { tailHashes: effective.tailHashes }), ...(effective.pruneProjectionHash === undefined ? {} : { pruneProjectionHash: effective.pruneProjectionHash }), ...(effective.toolResultTextLength === undefined ? {} : { toolResultTextLength: effective.toolResultTextLength }) }),
       cancelled: true,
@@ -118,8 +130,8 @@ export class SessionRegistry implements SessionStore {
     return this.store.get(sessionId)
   }
 
-  set(sessionId: string, conversationId: string, fingerprint?: SessionFingerprint): SessionRecord {
-    return this.store.set(sessionId, conversationId, fingerprint)
+  set(sessionId: string, agySessionId: string, fingerprint?: SessionFingerprint): SessionRecord {
+    return this.store.set(sessionId, agySessionId, fingerprint)
   }
 
   markCancelled(sessionId: string, fingerprint?: SessionFingerprint): boolean {
