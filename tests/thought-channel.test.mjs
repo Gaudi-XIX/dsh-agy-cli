@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { AGY_STREAM_JSON_REAL_FIXTURE } from './fixtures/agy-stream-json-real.mjs'
-import { textDeltaOf } from '../lib/agy/parser.js'
+import { initialTurnState, mapUpdate } from '../lib/acp/updates.js'
 
 test('fixture carries no thought chunk and only token counts for thinking', () => {
   const events = AGY_STREAM_JSON_REAL_FIXTURE
@@ -45,17 +45,12 @@ test('fixture carries no thought chunk and only token counts for thinking', () =
   assert.equal(thinkingSeen, true)
 })
 
-test('textDeltaOf passes a thinking-prefixed delta through verbatim', () => {
+test('an ACP text delta passes a thinking prefix through verbatim', () => {
   const text = 'Thinking Process:\nI should inspect the schema before answering.'
-  const event = {
-    event: 'step_update',
-    step_update: {
-      conversation_id: '<string:36>',
-      step_index: 0,
-      state: 'DONE',
-      step_type: 'agent_response',
-      text_delta: text,
-    },
-  }
-  assert.equal(textDeltaOf(event), text)
+  const chunks = mapUpdate(
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    initialTurnState(),
+  ).chunks
+  assert.equal(chunks.length, 1)
+  assert.equal(chunks[0].text, text)
 })

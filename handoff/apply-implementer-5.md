@@ -39,7 +39,10 @@ Task 5 收口：`session/update` 六类映射抽到 `src/acp/updates.ts`、MCP �
 ## ③ 全量读数与每条红的终态
 
 基线（HEAD `61165d3`）：`tests 709 / pass 681 / fail 28`。
-本卡收口（`main`）：`tests 711 / pass 711 / fail 0`（`node --test`，2026-12-17 16:18）。
+
+本卡收口读数以 **clean build** 为准：`rm -rf lib && npm run build && node scripts/run-tests.mjs` = `tests 710 / pass 710 / fail 0`（2026-12-17 16:38）。`npm run build` 已改为先删 `lib/` 再 `tsc`，这类假绿不会再出现。
+
+> 前一版 16:18 记的 `711/711` 是**假绿**：`tsc` 不清理陈旧产物，盘上还留着 07:26 编译的 `lib/agy/hook-gate.js`、`lib/agy/stream-protocol.js`（源文件早已 `git rm`），测试因此 import 到了已退役的模块。LEAD 复核删掉 `lib/` 后当场暴露，见偏差 D5。
 
 28 条红逐条终态：
 
@@ -63,12 +66,15 @@ Task 5 收口：`session/update` 六类映射抽到 `src/acp/updates.ts`、MCP �
 见下方 `git log`（本文件随第二个 commit 一起入库）。
 
 - `0f6f154` feat(acp): map session updates to chunks as a pure function
-- （本文件所在 commit）feat(acp): wire MCP servers, idle gate and session id into the ACP turn
-- （本文件所在 commit）test(agy): move the 28 legacy-transport assertions onto the ACP seam
+- `a9a5fb4` feat(acp): 接上 MCP 目录、idle gate 与超时会话绑定
+- `d0ff9e9` test(agy): 28 条旧 transport 断言迁到 ACP seam
+- （本文件所在 commit）fix(build): 先清 `lib/` 再编译，删掉最后一批陈旧 import
 
 偏差登记：
 
 - **D1（用量口径，已改文档）**：`docs/dsh-provider-contract.md` 原写「本轮用量只取 `step_update.usage`，`result.usage` 只进 cumulative」。ACP 没有分次用量（probe3 实测 `usage_update` 只带 `{used,size}`），`session/prompt` result 的 usage 是唯一读数，否则 AC5.1 的三键永远到不了宿主。已改为「prompt result usage = 本轮用量」，并把该 reading 同时写入 `cumulativeUsage`。风险：若上游确认该值是会话累计，计费会偏高，需要上游给一次连续两轮的读数对比才能定案——这条留给 verify 阶段。
 - **D2（`dispatch` 标签）**：原 `'persistent'`，改为 `'cold'`：每个 ACP 轮都是新起的 `agy acp --stdio` 子进程，没有热进程可复用。
 - **D3（`toolEventKind`）**：字段随旧事件流一起消失，断言删除而非造新字段。
+- **D5（陈旧产物造成假绿，已修）**：`tsc` 只覆盖不清理，`lib/agy/hook-gate.js`（源 `79a1ca5` 已删）、`lib/agy/stream-protocol.js`、`lib/agy/parser.js`（`99b12ab` 已删）在盘上残留，`tests/agy-provider.test.mjs` 与 `tests/prompt-budget.test.mjs` 仍 import 它们，于是 16:18 的 711/711 是踩在旧产物上的假绿。修法两条并行：①`npm run build` 前置 `node -e "fs.rmSync('lib',…)"`，构建自清理；②把 7 处指向已删模块的 import 全部改到现役落点（全仓 `grep` 后 `dangling lib imports = 0`）：`getAgyUserMessageByteLength` → `Buffer.byteLength`、`hookGateSandboxDir` → 删除（现役是 `src/provider/agy.ts:980` 的 `session-cwd`）、`textDeltaOf` → `mapUpdate`、`usageOf` → 内联取 `step_update.usage ?? result.usage`。AC2.3 `grep -rlF "hook-gate" src tests scripts` = **0**。
+- **D6（旧协议探针退役）**：`tests/prompt-budget.test.mjs` 的「NDJSON 帧字节 = prompt 字节」用例退役（ACP 直接送 prompt 字符串，帧已不存在）；`scripts/agy-protocol-experiment.mjs` 改写为 ACP update 探针（走 `acpTurn`，保留 `AGY_QUOTA_EXPERIMENT=ALLOW` + `--confirm-quota` 双闸门与 `--max-requests ≤ 2`）；`scripts/benchmark.mjs` 的 `AgyStreamParser` 段改为 `mapUpdate` 吞吐。`npm run agy:protocol` / `npm run benchmark` 两个入口保持可用。
 - **D4（`tool-call` 桥接用例）**：原用例断言「中间解释文字 + 信封 JSON 混合」时文字不泄漏。ACP 一轮只有一个文本流，混合形状会被 claude 的 `final-message` 兜底当成普通回答（这正是设计意图），因此 fixture 改成「信封即整轮文本」，并保留了「不得向宿主暴露 AGY 工具」的核心断言。

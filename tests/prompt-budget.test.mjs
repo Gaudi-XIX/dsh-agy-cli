@@ -6,18 +6,8 @@ import {
   stableAgyPromptPrefix,
   foldToolResultText,
 } from '../lib/provider/prompt-budget.js'
-import {
-  encodeAgyUserMessage,
-  getAgyUserMessageByteLength,
-} from '../lib/agy/stream-protocol.js'
-
-test('AGY user frame byte measurement matches the encoded NDJSON frame', () => {
-  const prompt = '中文 😀\nframe probe'
-  assert.equal(
-    getAgyUserMessageByteLength(prompt),
-    Buffer.byteLength(encodeAgyUserMessage(prompt), 'utf8'),
-  )
-})
+// The NDJSON user frame retired with the stdout transport: ACP carries the
+// prompt string as-is, so the frame-equality probe has nothing left to measure.
 
 test('prompt budget truncates oversized DSH tool results before the frame limit', () => {
   const prompt = [

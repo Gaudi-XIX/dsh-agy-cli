@@ -1,27 +1,22 @@
 import { performance } from 'node:perf_hooks'
 import { AgyConcurrencyLimiter } from '../lib/agy/limiter.js'
-import { AgyStreamParser } from '../lib/agy/parser.js'
+import { mapUpdate, initialTurnState } from '../lib/acp/updates.js'
 import { serializeAgyPrompt } from '../lib/provider/serialize.js'
 
 const parserIterations = 20_000
 const serializeIterations = 5_000
 const limiterIterations = 5_000
-const eventLine = `${JSON.stringify({
-  event: 'step_update',
-  step_update: { text_delta: 'ok', usage: { totalTokens: 2 } },
-})}\n`
+const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } }
 const promptOptions = {
   system: 'benchmark system',
   messages: [{ role: 'user', content: [{ type: 'text', text: 'benchmark message' }] }],
 }
 
-const parser = new AgyStreamParser()
 let parsedEvents = 0
 let startedAt = performance.now()
 for (let index = 0; index < parserIterations; index += 1) {
-  parsedEvents += parser.push(eventLine).length
+  parsedEvents += mapUpdate(update, initialTurnState()).chunks.length
 }
-parsedEvents += parser.end().length
 const parserMs = performance.now() - startedAt
 
 startedAt = performance.now()
@@ -42,7 +37,7 @@ const limiterMs = performance.now() - startedAt
 console.log(JSON.stringify({
   node: process.version,
   platform: process.platform,
-  parser: {
+  updates: {
     iterations: parserIterations,
     parsedEvents,
     milliseconds: Number(parserMs.toFixed(3)),

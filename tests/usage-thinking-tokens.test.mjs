@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { mapAgyUsage } from '../lib/provider/agy.js'
-import { usageOf } from '../lib/agy/parser.js'
 import { AGY_STREAM_JSON_REAL_FIXTURE } from './fixtures/agy-stream-json-real.mjs'
 
 test('thinking token counts reach TokenUsage.reasoningTokens', () => {
@@ -18,7 +17,7 @@ test('reasoning aliases stay ahead of thinking aliases', () => {
 
 test('real fixture usage blocks map their thinking count', () => {
   const usages = AGY_STREAM_JSON_REAL_FIXTURE
-    .map(event => usageOf(event))
+    .map(event => event.step_update?.usage ?? event.result?.usage)
     .filter(usage => usage !== undefined && Object.hasOwn(usage, 'thinking_tokens'))
   assert.equal(usages.length, 3)
   for (const usage of usages) {

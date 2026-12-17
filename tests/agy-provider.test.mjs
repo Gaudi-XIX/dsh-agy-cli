@@ -15,8 +15,6 @@ import { AgyAdapter } from '../lib/provider/agy.js'
 import { SessionRegistry } from '../lib/session/store.js'
 import { FileSessionStore } from '../lib/session/file-store.js'
 import { AgyProcessError, buildAgyArgs } from '../lib/agy/process.js'
-import { getAgyUserMessageByteLength } from '../lib/agy/stream-protocol.js'
-import { hookGateSandboxDir } from '../lib/agy/hook-gate.js'
 import { DEFAULT_AGY_PROMPT_CONTENT_LIMIT_BYTES, DEFAULT_DSH_TOOL_PROMPT_CONTENT_LIMIT_BYTES } from '../lib/provider/prompt-budget.js'
 import { AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 
@@ -25,8 +23,6 @@ import { AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 const DSH_HOME_DIR = mkdtempSync(join(tmpdir(), 'agy-provider-home-'))
 process.env.DSH_HOME = DSH_HOME_DIR
 test.after(() => rmSync(DSH_HOME_DIR, { recursive: true, force: true }))
-
-const sandboxDir = hookGateSandboxDir()
 
 function result(exitCode = 0) {
   return {
@@ -846,12 +842,9 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     tools: [readFileTool],
   })) chunks.push(chunk)
 
-  // DSH-owned requests run the default AGY agent in the hook-gate sandbox: the
-  // ACP permission gate denies every built-in tool, so the prompt contract is
-  // the only way to act, and cwd points at the sandbox that carries
-  // hooks.json/AGENTS.md.
-  // ACP runs the turn in the DSH scratch cwd (session-cwd), not the hook-gate
-  // sandbox the retired one-shot transport chdir'd into.
+  // The ACP permission gate denies every built-in tool, so the prompt contract
+  // is the only way to act. Per-turn hooks retired with the one-shot transport:
+  // the turn runs in the bare DSH scratch cwd (session-cwd).
   assert.match(String(captured[0]?.cwd), /[\\/]agy-cli[\\/]session-cwd$/)
   assert.match(captured[0]?.prompt ?? '', /=== DSH TOOL PROTOCOL V1 ===/)
   assert.match(captured[0]?.prompt ?? '', /read_file/)
@@ -1236,7 +1229,7 @@ test('AgyAdapter bounds oversized DSH tool results before sending AGY input', as
   })) chunks.push(chunk)
 
   assert.ok(captured.length >= 1)
-  assert.ok(getAgyUserMessageByteLength(captured[0].prompt) <= 16 * 1024)
+  assert.ok(Buffer.byteLength(captured[0].prompt, 'utf8') <= 16 * 1024)
   assert.match(captured[0].prompt, /\[DSH TOOL RESULT TRUNCATED\]/)
   assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'bounded')
 })

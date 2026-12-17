@@ -14,3 +14,4 @@
 14:25 改 `usage_update` 只记 `contextUsage` 不吐 chunk；按 `mapUpdate` 重写 `streamAcpAttempt` 主循环（state 驱动、`openReasoning()` 统一开块、`toolCalls` 增量计步）；失败轮补 `partialFailureReason` 注解（`[agy finished with error] <msg>`）；`stepCount`/`reasoningText`/`rawModelText` 全由 state 取代｜下一步：接 `describe()`→`mcpServers` 并 build
 
 16:20 完成｜全量 711/711/0，28 红全收（1 条退役），handoff 已写｜两笔 commit 收尾中｜git add + commit → 回 LEAD
+16:39 返工完成｜删 lib 重编 710/710/0；7 处陈旧 import 全清，hook-gate grep=0；build 自清理｜待 commit｜git add -A src tests scripts package.json handoff
