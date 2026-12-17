@@ -1,4 +1,12 @@
-import { AcpClient, AcpClientError } from './client.js'
+import { AcpClient, AcpClientError, type AcpServerRequest } from './client.js'
+import {
+  AGY_PERMISSION_REQUEST_METHOD,
+  agyPermissionCancelledResponse,
+  agyPermissionResponse,
+  decideAgyPermission,
+  recordAgyPermissionDecision,
+  type AgyPermissionRequestParams,
+} from './permission.js'
 
 /**
  * One ACP session on an already-initialized client.
@@ -6,7 +14,9 @@ import { AcpClient, AcpClientError } from './client.js'
  * The session owns the prompt turn: it correlates `session/update`
  * notifications with the in-flight `session/prompt` request, turns an
  * AbortSignal into `session/cancel`, and enforces the protocol rule that only
- * one prompt may be in flight per session.
+ * one prompt may be in flight per session. It also answers the agent's tool
+ * approval requests (`session/request_permission`) from DSH policy, because
+ * there is no human on the ACP transport to click Allow.
  */
 export const ACP_PROTOCOL_VERSION = 1
 
@@ -62,6 +72,7 @@ export interface AcpSessionResumeOptions extends AcpSessionCreateOptions {
 export class AcpSession {
   private readonly client: AcpClient
   private readonly unsubscribe: () => void
+  private readonly unsubscribePermission: () => void
   private session: AcpNewSessionResult | undefined
   private initialized: AcpInitializeResult | undefined
   private active: ((update: AcpSessionUpdate) => void) | undefined
@@ -70,6 +81,26 @@ export class AcpSession {
   constructor(client: AcpClient) {
     this.client = client
     this.unsubscribe = client.onNotification((method, params) => this.receive(method, params))
+    this.unsubscribePermission = client.onServerRequest(request => this.answerPermission(request))
+  }
+
+  /**
+   * Answer one agent request. Only tool approval is understood here: AGY's
+   * ACP surface asks for nothing else, and an unknown method must surface as
+   * an error instead of being answered with an empty result.
+   */
+  private answerPermission(request: AcpServerRequest): unknown {
+    if (request.method !== AGY_PERMISSION_REQUEST_METHOD) {
+      throw new AcpClientError(`unsupported agent request ${request.method}`, 'PROTOCOL')
+    }
+    const params = (request.params ?? {}) as AgyPermissionRequestParams
+    if (this.cancelled) return agyPermissionCancelledResponse()
+    const decision = decideAgyPermission(params)
+    recordAgyPermissionDecision(params, decision)
+    // A cancel can land while the decision is being logged; the agent must
+    // then see the turn as cancelled rather than as an approval it can act on.
+    if (this.cancelled) return agyPermissionCancelledResponse()
+    return agyPermissionResponse(decision, params.options)
   }
 
   get sessionId(): string | undefined {
@@ -187,6 +218,7 @@ export class AcpSession {
    */
   dispose(): void {
     this.unsubscribe()
+    this.unsubscribePermission()
     this.active = undefined
   }
 
