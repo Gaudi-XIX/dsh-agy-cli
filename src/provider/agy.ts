@@ -1795,7 +1795,7 @@ export class AgyAdapter extends LlmAdapter {
     }
     let existingConversationId = sessionKey === undefined || this.sessionMode === 'full'
       ? undefined
-      : this.sessions.get(sessionKey)?.conversationId
+      : this.sessions.get(sessionKey)?.agySessionId
     // History fingerprint check (design borrowed from dsh-agy-safe's chain):
     // a resumed turn re-serializes the prefix of the DSH history the record
     // says AGY already holds. If the host edited, compacted or truncated that
@@ -2006,12 +2006,12 @@ export class AgyAdapter extends LlmAdapter {
       releaseProcess = await this.limiter.acquire(options.signal)
       telemetry.queueWaitMs = Date.now() - queueStartedAt
 
-      // One attempt path: every turn is an ACP turn. A stale conversation id
-      // is rejected at resume time (CONVERSATION_MISMATCH) before any delta,
-      // so dropping the binding and resending the full history is safe.
+      // One attempt path: every turn is an ACP turn. Resume is an optimisation,
+      // never a requirement: any failure while resuming drops the binding and
+      // replays the full history against a fresh session instead of failing.
       let requestedConversationId = sessionKey === undefined || this.sessionMode === 'full'
         ? undefined
-        : this.sessions.get(sessionKey)?.conversationId
+        : this.sessions.get(sessionKey)?.agySessionId
       let protocolRepairAttempts = 0
       let protocolRepair = false
       let protocolRepairHint: ProtocolRepairHint | undefined
@@ -2042,10 +2042,25 @@ export class AgyAdapter extends LlmAdapter {
           protocolRepairHint = undefined
           protocolRepairReason = undefined
         } catch (error) {
-          if (errorCodeOf(error) === 'CONVERSATION_MISMATCH') {
+          // `asLlmError` maps an AbortError thrown by the transport to ABORTED,
+          // which `errorCodeOf` alone does not.
+          const mapped = asLlmError(error)
+          const code = mapped.code
+          // A resume that failed cannot be retried as a resume: drop the binding,
+          // say why in the diagnostic log, and replay the full history against a
+          // fresh session. A user cancellation is not a resume failure.
+          if (requestedConversationId !== undefined && code !== 'ABORTED' && code !== DSH_CONTEXT_UNAVAILABLE_CODE) {
             if (sessionKey !== undefined) this.sessions.delete(sessionKey)
-            telemetry.conversationMismatch = true
+            if (code === 'CONVERSATION_MISMATCH') telemetry.conversationMismatch = true
             telemetry.requestMode = 'full-fallback'
+            appendAgyDiagnosticRecord({
+              event: 'agy.resume.fallback',
+              at: Date.now(),
+              requestId: telemetry.requestId,
+              ...(sessionKey === undefined ? {} : { sessionId: sessionKey }),
+              code,
+              message: mapped.message,
+            })
             requestedConversationId = undefined
             continue
           }
