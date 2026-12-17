@@ -1,6 +1,7 @@
 import { AcpClient, AcpClientError } from './client.js'
 import { AcpSession, type AcpContentBlock, type AcpSessionUpdate, type AcpPromptResult } from './session.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import type { IdleControlBinding } from '../agy/idle-gate.js'
 
 /**
  * One ACP turn, as the provider drives it: the caller hands over the prompt and
@@ -14,6 +15,8 @@ export interface AcpTurnRequest {
   cwd?: string | undefined
   env?: NodeJS.ProcessEnv | undefined
   addDirs?: readonly string[] | undefined
+  /** In-band MCP servers for `session/new`; a resume never resends them. */
+  mcpServers?: readonly unknown[] | undefined
   model?: string | undefined
   mode?: string | undefined
   reasoningEffort?: string | undefined
@@ -21,6 +24,14 @@ export interface AcpTurnRequest {
   idleTimeoutMs?: number | undefined
   signal?: AbortSignal | undefined
   onUpdate?: ((update: AcpSessionUpdate) => void) | undefined
+  /** Pauses this turn's inactivity clock while a host tool runs for it. */
+  idleControl?: IdleControlBinding | undefined
+  /**
+   * Called as soon as the session exists, before the prompt is answered: a turn
+   * that dies mid-prompt (timeout, abort) still leaves its conversation
+   * addressable for the next one.
+   */
+  onSession?: ((sessionId: string) => void) | undefined
 }
 
 export interface AcpTurnResult extends AcpPromptResult {
@@ -71,7 +82,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
       const resolved = created
         ? await session.newSession({
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
-          mcpServers: [],
+          mcpServers: request.mcpServers ?? [],
           ...(additionalDirectoriesOf(request).length === 0
             ? {}
             : { additionalDirectories: additionalDirectoriesOf(request) }),
@@ -79,13 +90,14 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         : await session.resume({
           sessionId: request.conversation as string,
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
-          mcpServers: [],
         })
+      request.onSession?.(resolved.sessionId)
       await applyConfig(session, request)
 
       const blocks: AcpContentBlock[] = [{ type: 'text', text: request.prompt }]
       const result = await session.prompt(blocks, {
         ...(request.onUpdate === undefined ? {} : { onUpdate: request.onUpdate }),
+        ...(request.idleControl === undefined ? {} : { idleControl: request.idleControl }),
         ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         ...(request.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: request.idleTimeoutMs }),
         ...(request.signal === undefined ? {} : { signal: request.signal }),

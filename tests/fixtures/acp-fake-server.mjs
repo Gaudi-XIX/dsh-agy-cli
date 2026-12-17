@@ -28,6 +28,9 @@ if (mode === 'garbage') {
 }
 
 const pendingServerRequests = new Map()
+// `echo-mcp` reports what `session/new` received, so a test can prove the MCP
+// catalogue reached the agent on the wire instead of staying in the provider.
+let announcedMcpServers = null
 
 function serverRequest(method, params) {
   const id = 9_000 + nextTurn
@@ -44,7 +47,13 @@ async function runTurn(id, params) {
   const text = blocks.map(block => (typeof block?.text === 'string' ? block.text : '')).join('')
   notify('session/update', {
     sessionId,
-    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } },
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: mode === 'echo-mcp' ? JSON.stringify(announcedMcpServers) : 'hello ',
+      },
+    },
   })
   let permissionText = ''
   if (text.includes('ask')) {
@@ -95,6 +104,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (mode === 'crash') process.exit(3)
       return
     case 'session/new':
+      announcedMcpServers = params?.mcpServers ?? null
       respond(id, { sessionId: SESSION_ID, modes: {}, configOptions: [] })
       return
     case 'session/resume':

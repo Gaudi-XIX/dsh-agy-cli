@@ -158,6 +158,52 @@ function trustedDshContext() {
   }
 }
 
+test('the bridge descriptor rides session/new as the only MCP server entry', async () => {
+  const captured = []
+  const descriptor = {
+    type: 'http',
+    name: 'dsh',
+    url: 'http://127.0.0.1:9/mcp',
+    headers: [{ name: 'Authorization', value: 'Bearer fixture' }],
+  }
+  const adapter = new AgyAdapter(
+    { enabled: true, toolPolicy: 'dsh-owned', model: 'gemini-3.8-flash' },
+    {
+      acpTurn: legacyTurn(async request => {
+        captured.push(request)
+        request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'ok' } }))
+        return {
+          sessionId: 'session-1',
+          created: true,
+          stopReason: 'end_turn',
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }
+      }),
+      resolveToolBridge: () => ({
+        active: true,
+        inactiveReason: undefined,
+        url: descriptor.url,
+        setSession: () => {},
+        describe: () => descriptor,
+        dispose: async () => {},
+      }),
+      dshContext: trustedDshContext(),
+    },
+  )
+
+  for await (const _chunk of adapter.stream({
+    provider: 'agy',
+    model: 'gemini-3.8-flash',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    sessionId: 'session-1',
+    tools: [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }],
+  })) {}
+
+  // Without this entry AGY cannot see the DSH tools at all: the catalogue is
+  // in-band on `session/new`, not in the prompt.
+  assert.deepEqual(captured[0]?.mcpServers, [descriptor])
+})
+
 /** A bridge handle that is live and records the session it was pointed at. */
 function liveBridge() {
   const seen = []

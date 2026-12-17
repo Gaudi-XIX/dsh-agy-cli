@@ -114,6 +114,28 @@ test('deny: read_file without any path', () => {
   assert.match(decision.reason, /without a path/)
 })
 
+// Experimental image input stages attachments into a directory the session
+// advertises through `additionalDirectories`; the agent's own reader has to
+// reach that directory, and only that directory.
+const STAGED_DIR = join(ROOT, 'agy-images')
+
+test('allow: read_file inside a session additional directory', () => {
+  const decision = decideAgyPermission(
+    { toolCall: { name: 'read_file', rawInput: { Path: join(STAGED_DIR, 'shot.png') } } },
+    { dataRoots: [], readableRoots: [STAGED_DIR] },
+  )
+  assert.equal(decision.decision, 'allow')
+  assert.match(decision.reason, /additional directory/)
+})
+
+test('deny: read_file outside the session additional directories', () => {
+  const decision = decideAgyPermission(
+    { toolCall: { name: 'read_file', rawInput: { Path: join(STAGED_DIR, '..', 'secret.png') } } },
+    { dataRoots: [], readableRoots: [STAGED_DIR] },
+  )
+  assert.equal(decision.decision, 'deny')
+})
+
 test('deny: every built-in tool, and an unnamed tool call', () => {
   const shell = decideAgyPermission({
     toolCall: {

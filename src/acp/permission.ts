@@ -112,6 +112,16 @@ export function isAgyMcpCachePath(candidate: string, roots: readonly string[] = 
   })
 }
 
+/** True when `candidate` sits inside one of `roots` (the session's extra dirs). */
+export function isInsideDirectories(candidate: string, roots: readonly string[]): boolean {
+  const target = resolve(candidate).toLowerCase()
+  return roots.some(root => {
+    const base = resolve(root)
+    const prefix = base.endsWith(sep) ? base : base + sep
+    return target === base.toLowerCase() || target.startsWith(prefix.toLowerCase())
+  })
+}
+
 function stringField(record: unknown, key: string): string | undefined {
   if (typeof record !== 'object' || record === null) return undefined
   const value = (record as Record<string, unknown>)[key]
@@ -135,7 +145,7 @@ function locationPaths(toolCall: AgyPermissionToolCall): string[] {
  */
 export function decideAgyPermission(
   params: AgyPermissionRequestParams,
-  options: { readonly dataRoots?: readonly string[] } = {},
+  options: { readonly dataRoots?: readonly string[]; readonly readableRoots?: readonly string[] } = {},
 ): AgyPermissionDecision {
   const toolCall = params.toolCall
   const tool = stringField(toolCall, 'name') ?? ''
@@ -157,6 +167,12 @@ export function decideAgyPermission(
     }
     if (candidates.every(path => isAgyMcpCachePath(path, options.dataRoots))) {
       return { decision: 'allow', tool, kind, reason: 'agy mcp schema cache' }
+    }
+    // Experimental image input stages attachments into a directory the session
+    // advertises through `additionalDirectories`, so the agent's own reader has
+    // to reach it; anything else outside both sets stays denied.
+    if (candidates.every(path => isInsideDirectories(path, options.readableRoots ?? []))) {
+      return { decision: 'allow', tool, kind, reason: 'session additional directory' }
     }
     return { decision: 'deny', tool, kind, reason: 'read outside the agy mcp schema cache' }
   }

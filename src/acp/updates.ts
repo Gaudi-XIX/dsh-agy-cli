@@ -104,10 +104,11 @@ export function mapUpdate(update: AcpSessionUpdate, state: AcpTurnState): Mapped
     case 'usage_update': {
       const used = numberField(update, 'used')
       if (used === undefined) return noChunks(state)
-      return {
-        chunks: [{ type: 'usage', usage: { inputTokens: used, outputTokens: 0 } }],
-        state: { ...state, contextUsage: { used, size: numberField(update, 'size') } },
-      }
+      // Context occupancy, not turn usage: the host meters the turn itself and
+      // the authoritative numbers arrive with the prompt result (mapAgyUsage).
+      // A chunk here would land ahead of that final one and every consumer that
+      // reads the first `usage` chunk would report the mid-turn reading.
+      return noChunks({ ...state, contextUsage: { used, size: numberField(update, 'size') } })
     }
     case 'session_info_update': {
       const title = stringField(update, 'title')
@@ -205,10 +206,22 @@ function mapToolCall(update: AcpSessionUpdate, state: AcpTurnState): MappedUpdat
 }
 
 /**
- * One process step as its own markdown paragraph. The host collapses the
- * reasoning row to the first line of its latest paragraph while running and to
- * the block's first line once settled, so the banner stays first and a blank
- * line separates steps.
+ * One bridged MCP step rendered as a progress line for the reasoning channel.
+ *
+ * Deliberately NOT a DSH tool-call block. The host commits the assistant
+ * message, then executes every `tool-call` block it contains and starts another
+ * step (`@deepseek-ai/dsh-agent-loop` — `message.content.filter(block =>
+ * block.type === "tool-call")` … `executeToolCalls(...)`). The bridge has
+ * already run the tool, so advertising it as a call executes it a second time,
+ * re-asks for approval, and makes AGY answer the same work again — the
+ * "content arrived, vanished, then arrived several times over" report. A
+ * reasoning line keeps the step visible without handing the host a call to
+ * replay. Commands and paths go inside backticks so browser auto-translation
+ * plugins leave them alone.
+ *
+ * One paragraph per step, separated by a blank line: the host collapses the
+ * running reasoning row to the first line of its latest paragraph and the
+ * settled row to the block's first line, which is the banner.
  */
 export function toolProgressLine(call: AcpToolCall): string {
   const failed = call.status === 'failed'

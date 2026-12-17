@@ -1,4 +1,5 @@
 import { AcpClient, AcpClientError, type AcpServerRequest } from './client.js'
+import type { IdleControlBinding } from '../agy/idle-gate.js'
 import {
   AGY_PERMISSION_REQUEST_METHOD,
   agyPermissionCancelledResponse,
@@ -56,11 +57,14 @@ export interface AcpPromptOptions {
   readonly timeoutMs?: number
   /** Cap on the quiet period between updates; 0 disables the cap. */
   readonly idleTimeoutMs?: number
+  /** Gate binding that pauses the quiet-period cap while a host tool runs. */
+  readonly idleControl?: IdleControlBinding
 }
 
 export interface AcpSessionCreateOptions {
   readonly cwd: string
-  readonly mcpServers?: readonly Record<string, unknown>[]
+  /** In-band MCP server descriptors; a JSON payload, so the shape is the caller's. */
+  readonly mcpServers?: readonly unknown[]
   readonly additionalDirectories?: readonly string[]
   readonly _meta?: Record<string, unknown>
 }
@@ -77,6 +81,7 @@ export class AcpSession {
   private initialized: AcpInitializeResult | undefined
   private active: ((update: AcpSessionUpdate) => void) | undefined
   private cancelled = false
+  private createOptions: AcpSessionCreateOptions | undefined
 
   constructor(client: AcpClient) {
     this.client = client
@@ -95,7 +100,8 @@ export class AcpSession {
     }
     const params = (request.params ?? {}) as AgyPermissionRequestParams
     if (this.cancelled) return agyPermissionCancelledResponse()
-    const decision = decideAgyPermission(params)
+    const readableRoots = this.createOptions?.additionalDirectories
+    const decision = decideAgyPermission(params, readableRoots === undefined ? {} : { readableRoots })
     recordAgyPermissionDecision(params, decision)
     // A cancel can land while the decision is being logged; the agent must
     // then see the turn as cancelled rather than as an approval it can act on.
@@ -127,16 +133,22 @@ export class AcpSession {
   async newSession(options: AcpSessionCreateOptions): Promise<AcpNewSessionResult> {
     await this.initialize()
     const result = await this.client.request<AcpNewSessionResult>('session/new', sessionParams(options))
+    this.createOptions = options
     this.session = result
     return result
   }
 
   async resume(options: AcpSessionResumeOptions): Promise<AcpNewSessionResult> {
     await this.initialize()
+    // A resume deliberately carries no mcpServers: the server remembers the set
+    // it connected on `session/new`, and resending a descriptor whose port has
+    // since moved would re-register a dead endpoint (design §D4).
+    const { mcpServers: _remembered, ...inherited } = sessionParams(options)
     const result = await this.client.request<AcpNewSessionResult>('session/resume', {
-      ...sessionParams(options),
+      ...inherited,
       sessionId: options.sessionId,
     })
+    this.createOptions = options
     this.session = result
     return result
   }
@@ -155,13 +167,16 @@ export class AcpSession {
     const idleTimeoutMs = options.idleTimeoutMs ?? 0
     let idleTimer: NodeJS.Timeout | undefined
     let idleReject: ((error: Error) => void) | undefined
+    // A host tool runs with AGY silent, so the gate pauses the inactivity clock
+    // until it returns; otherwise a long MCP call would look like an idle turn.
+    let idlePaused = false
     const idle = idleTimeoutMs > 0
       ? new Promise<never>((_, reject) => {
         idleReject = reject
       })
       : undefined
     const armIdle = (): void => {
-      if (idleTimeoutMs <= 0) return
+      if (idleTimeoutMs <= 0 || idlePaused) return
       clearTimeout(idleTimer)
       idleTimer = setTimeout(() => {
         void this.cancel()
@@ -173,6 +188,16 @@ export class AcpSession {
       }, idleTimeoutMs)
       idleTimer.unref?.()
     }
+    const releaseIdleControl = options.idleControl?.({
+      pause: () => {
+        idlePaused = true
+        clearTimeout(idleTimer)
+      },
+      resume: () => {
+        idlePaused = false
+        armIdle()
+      },
+    })
     armIdle()
     this.active = update => {
       armIdle()
@@ -196,6 +221,7 @@ export class AcpSession {
     } finally {
       this.active = undefined
       clearTimeout(idleTimer)
+      releaseIdleControl?.()
       options.signal?.removeEventListener('abort', abort)
     }
   }
@@ -243,7 +269,7 @@ export class AcpSession {
 function sessionParams(options: AcpSessionCreateOptions): Record<string, unknown> {
   return {
     cwd: options.cwd,
-    mcpServers: options.mcpServers ?? [],
+    ...(options.mcpServers === undefined ? {} : { mcpServers: [...options.mcpServers] }),
     ...(options.additionalDirectories === undefined
       ? {}
       : { additionalDirectories: [...options.additionalDirectories] }),

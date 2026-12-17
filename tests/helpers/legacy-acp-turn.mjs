@@ -20,7 +20,7 @@ function eventUpdates(event) {
     return [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.step_update.text_delta } }]
   }
   if (event.event === 'step_update') {
-    const step = event.step ?? {}
+    const step = event.step ?? event.step_update ?? {}
     const stepType = step.step_type ?? step.stepType
     if (stepType === 'agent_response') {
       const text = typeof step.text === 'string' ? step.text : ''
@@ -30,13 +30,20 @@ function eventUpdates(event) {
       const info = step.tool_info ?? step.toolInfo ?? {}
       const name = typeof info.name === 'string' ? info.name : (step.tool_name ?? 'tool')
       const status = step.state ?? step.status
+      const acpStatus = status === 'ACTIVE'
+        ? 'in_progress'
+        : status === 'DONE'
+          ? 'completed'
+          : status === 'ERROR' || status === 'FAILED'
+            ? 'failed'
+            : status
       return [{
         sessionUpdate: 'tool_call',
-        toolCallId: `legacy-${event.step_index ?? event.stepIndex ?? 0}`,
+        toolCallId: `legacy-${step.step_index ?? event.step_index ?? event.stepIndex ?? 0}`,
         title: name,
         kind: 'other',
         rawInput: info.parameters ?? info.arguments ?? {},
-        ...(typeof status === 'string' ? { status } : {}),
+        ...(typeof acpStatus === 'string' ? { status: acpStatus } : {}),
       }]
     }
     return []
@@ -52,14 +59,18 @@ function eventUpdates(event) {
 export function legacyTurn(fake) {
   return async function turn(request) {
     const emitted = []
+    let earlySessionId
     const legacyRequest = {
-      prompt: JSON.stringify({ type: 'user', text: request.prompt }) + '\n',
+      // The pre-ACP seam handed the runner the prompt text and the runner built
+      // the wire frame itself, so legacy assertions read the raw prompt.
+      prompt: request.prompt,
       text: request.prompt,
       conversation: request.conversation,
       args: [],
       cwd: request.cwd,
       env: request.env,
       addDirs: request.addDirs,
+      mcpServers: request.mcpServers,
       stdinMode: 'hold',
       model: request.model,
       mode: request.mode,
@@ -76,6 +87,15 @@ export function legacyTurn(fake) {
           return
         }
         emitted.push(parsed)
+        // The pre-ACP seam announced its conversation with an `init` event mid
+        // turn; ACP hands the id over from session/new, before the prompt. Both
+        // arrive before the turn settles, so a fixture that emits `init` keeps
+        // that conversation addressable even when the turn then fails.
+        const announced = parsed.conversation_id ?? parsed.conversationId
+        if (typeof announced === 'string' && announced.length > 0) {
+          earlySessionId = announced
+          request.onSession?.(announced)
+        }
       },
       completed: (response, usage) => ({ exitCode: 0, response, usage }),
       failed: (response, usage) => ({ exitCode: 1, response, usage }),
@@ -92,11 +112,17 @@ export function legacyTurn(fake) {
       aborted.name = 'AbortError'
       throw aborted
     }
+    // The ACP runner raises a timeout as an LlmError; the legacy seam returned
+    // a `termination` word, so the fixture translates it here.
+    if (outcome.termination === 'timeout') {
+      const { LlmError } = await import('@deepseek-ai/dsh-llm')
+      throw new LlmError('AGY request exceeded the configured wall-clock timeout', 'TIMEOUT')
+    }
 
     let text = ''
     let status
     let usage
-    let sessionId = request.conversation
+    let sessionId = earlySessionId ?? request.conversation
     for (const event of emitted) {
       const topId = event.conversation_id ?? event.conversationId
       if (typeof topId === 'string' && topId.length > 0) sessionId = topId

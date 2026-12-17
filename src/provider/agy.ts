@@ -36,6 +36,13 @@ import {
   type AcpTurnResult,
 } from '../acp/runner.js'
 import type { AcpSessionUpdate } from '../acp/session.js'
+import {
+  ACP_REASONING_INDEX,
+  initialTurnState,
+  mapUpdate,
+  reasoningBanner,
+  reasoningCloseLine,
+} from '../acp/updates.js'
 import { AcpClientError } from '../acp/client.js'
 import {
   createToolActivityGate,
@@ -67,6 +74,7 @@ import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from 
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
 import { resolveAgyExecutable } from '../agy/process.js'
 import { splitModelEffort } from '../agy/effort.js'
+import type { DshMcpServerDescriptor } from '../mcp/bridge.js'
 import { createOutputSanitizer } from './transform/sanitizer.js'
 import {
   AGY_RETRYABLE_CODES,
@@ -188,6 +196,8 @@ export interface DshToolBridgeHandle {
   readonly setSession: (sessionId: string) => void
   /** URL AGY reaches the bridge on; undefined until the bridge is live. */
   readonly url: string | undefined
+  /** In-band `mcpServers` descriptor for `session/new`; a resume never resends it. */
+  readonly describe?: (() => DshMcpServerDescriptor) | undefined
   /** Re-read the registration file and repair drift before a spawn. */
   readonly ensureRegistered?: (() => Promise<void>) | undefined
   /** Per-turn request counters, read without handing the endpoint to the provider. */
@@ -286,101 +296,6 @@ function isInsideDirectory(directory: string, selected: string): boolean {
   const rel = relative(resolve(directory), selected)
   return !rel.startsWith('..') && !isAbsolute(rel)
 }
-
-
-/**
- * A staged-image view_file event is the one built-in AGY tool this provider
- * relays: the CLI has no native image argument, so the model can only see
- * pixels by opening a file the bridge staged for this turn. The allowance is
- * keyed on the staged path, not on a dedicated Agent template, so an
- * image-bearing turn keeps the default agent (and its quota). Every other
- * built-in tool event, and any path outside the staged set, still fails closed
- * in dshOwnedToolEventError.
- */
-
-/**
- * AGY may expose its own task-orchestration lifecycle as a step_update tool
- * event even when the selected AGY Agent is tool-free. `manage_task` is an
- * AGY-internal bookkeeping event: it never becomes a DSH tool call and its
- * input is never executed by this provider. Keep this allowlist deliberately
- * narrow; every other AGY tool event remains fail-closed below.
- */
-
-/**
- * One in-flight MCP tool call observed on the AGY event stream. AGY reports the
- * call when it starts and the result when it finishes, so the adapter buffers
- * the opening event and only emits a DSH tool call once the call completed.
- */
-
-/** Read the MCP tool identity out of an AGY bridged tool step. */
-
-/**
- * One bridged MCP step rendered as a progress line for the reasoning channel.
- *
- * Deliberately NOT a DSH tool-call block. The host commits the assistant
- * message, then executes every `tool-call` block it contains and starts another
- * step (`@deepseek-ai/dsh-agent-loop` — `message.content.filter(block =>
- * block.type === "tool-call")` … `executeToolCalls(...)`). The bridge has
- * already run the tool, so advertising it as a call executes it a second time,
- * re-asks for approval, and makes AGY answer the same work again — the
- * "content arrived, vanished, then arrived several times over" report. A
- * reasoning line keeps the step visible in the transcript without handing the
- * host a call to replay.
- *
- * For Scheme B (规范化过程流 Step Process), each bridged step is emitted as a
- * structured, human-readable Chinese status line into the reasoning channel,
- * with commands/paths safely enclosed in backticks (`code`) to protect against
- * browser auto-translation plugins. DSH Desktop and Pocket display this as the
- * live progress indicator during execution and collapse it into the process
- * drawer once completed, keeping the final text response 100% clean and concise.
- */
-// The provider streams process lines once each (the host's reasoning text is
-// append-only). The host's own collapsed-summary logic
-// (`latestCompletedParagraphFirstLine`) splits on BLANK lines and shows the
-// first line of the latest completed paragraph while the row is running — that
-// is exactly the "fold shows only the newest step, live" behavior the user
-// asked for. So each step must be its OWN paragraph: a blank line separates
-// consecutive steps. A single leading banner line is emitted first; when the
-// row settles, the host's summary falls back to that line (the banner) as the
-// one-line collapsed view.
-
-/** One process step as its own markdown paragraph (blank line = separator). */
-
-/**
- * The consolidated process block opens with a banner paragraph. The host's
- * collapsed summary for a running row is `latestCompletedParagraphFirstLine`
- * — the first line of the latest completed paragraph — so, with one blank-line
- * separated paragraph per step, the fold live-rolls to the newest step; when
- * the row settles, the summary falls back to `firstLine`, i.e. this banner,
- * giving a stable one-line view of the finished process.
- */
-function reasoningBanner(): string {
-  return '[agy 过程流]\n\n'
-}
-
-/**
- * The block closes with a total-step paragraph, appended after the last step's
- * blank-line separator. It is not the settled summary (that is the banner) but
- * it carries the count the reader needs to judge a stuck, looping turn at a
- * glance when the body is expanded.
- */
-function reasoningCloseLine(stepCount: number): string {
-  return `〔共 ${stepCount} 步〕\n`
-}
-
-
-
-/**
- * AGY's main-agent wrapper may deliver a DSH tool envelope through its
- * orchestration-only send_message primitive. Accept only the default_api
- * carrier or a carrier addressed to the active root conversation, and only
- * after validating the payload against the current DSH protocol. Every other
- * internal event remains rejected by dshOwnedToolEventError. AGY 1.1.x can
- * address the same DSH-owned carrier through one of its stable DSH runtime
- * recipients (`dsh`, `dsh-session`, or `dsh-runner`) instead of a UUID.
- */
-
-
 
 function canonicalWorkspaceRoot(value: string | undefined): string | undefined {
   const selected = value?.trim()
@@ -1055,39 +970,6 @@ type ProtocolRepairHint = Pick<
   'toolName' | 'issue' | 'missingRequiredKeys'
 >
 
-// [B5-extract] start: ACP session/update -> LlmChunk 的最小映射。B5 把整段抽到
-// src/acp/updates.ts，并在这之上补 toolCallId 去重与 status 单调（AC5.2）。
-function clampLabel(value: string, max: number): string {
-  const oneLine = value.replace(/\s+/g, ' ').trim()
-  return oneLine.length <= max ? oneLine : oneLine.slice(0, max) + '…'
-}
-
-function acpTextOf(update: AcpSessionUpdate): string | undefined {
-  if (update.sessionUpdate !== 'agent_message_chunk') return undefined
-  const content = update.content
-  if (!isRecord(content) || content.type !== 'text') return undefined
-  return typeof content.text === 'string' ? content.text : undefined
-}
-
-function acpThoughtOf(update: AcpSessionUpdate): string | undefined {
-  if (update.sessionUpdate !== 'agent_thought_chunk') return undefined
-  const content = update.content
-  if (!isRecord(content) || content.type !== 'text') return undefined
-  return typeof content.text === 'string' ? content.text : undefined
-}
-
-function acpToolProgressLine(update: AcpSessionUpdate): string | undefined {
-  if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return undefined
-  const status = typeof update.status === 'string' ? update.status : undefined
-  const title = typeof update.title === 'string' && update.title.length > 0
-    ? update.title
-    : typeof update.kind === 'string' && update.kind.length > 0 ? update.kind : 'tool'
-  const marker = status === 'failed' ? '❌' : status === 'completed' ? '✅' : '🛠️'
-  const suffix = status === undefined ? '' : ' [' + status + ']'
-  return marker + ' ' + clampLabel(title, 100) + suffix + '\n'
-}
-// [B5-extract] end
-
 /**
  * Scratch working directory for a dsh-owned turn. AGY loads
  * `<cwd>/.agents/hooks.json` into every session it starts, so this directory
@@ -1454,6 +1336,7 @@ export class AgyAdapter extends LlmAdapter {
     protocolRepairReason: ToolProtocolRepairReason | undefined,
     useToolBridge: boolean,
     skipToolResults: boolean,
+    mcpServers: readonly unknown[] | undefined,
     idleControl: IdleControlBinding | undefined,
   ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
     if (toolProtocol !== undefined
@@ -1478,7 +1361,9 @@ export class AgyAdapter extends LlmAdapter {
       protocolRepairReason,
       telemetry,
     )
-    telemetry.dispatch = 'persistent'
+    // Every ACP turn is a fresh `agy acp --stdio` child: there is no warm
+    // process to reuse, so the dispatch label is `cold` on every turn.
+    telemetry.dispatch = 'cold'
     const dispatchStartedAt = Date.now()
     const queue = new AsyncQueue<AcpSessionUpdate>()
     const sanitiserAbort = () => {
@@ -1487,10 +1372,15 @@ export class AgyAdapter extends LlmAdapter {
     let abortedMidTurn = false
     options.signal?.addEventListener('abort', sanitiserAbort)
     const turnCwd = this.resolveTurnCwd()
+    // The session exists from `session/new`/`resume` on, before the prompt is
+    // answered: a turn cut down by its timeout must still leave the AGY
+    // conversation addressable, exactly as the retired `init` event did.
+    let observedConversationId: string | undefined
     const turnPromise = this.acpTurn({
       prompt,
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
       ...(turnCwd === undefined ? {} : { cwd: turnCwd }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
       ...(() => {
         // The image bridge stages pixels under per-turn and cache directories;
         // the ACP turn must be able to read them, exactly as the retired
@@ -1509,6 +1399,10 @@ export class AgyAdapter extends LlmAdapter {
       ...(this.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.idleTimeoutMs }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       onUpdate: update => queue.push(update),
+      onSession: sessionId => {
+        observedConversationId = sessionId
+      },
+      ...(idleControl === undefined ? {} : { idleControl }),
     })
     turnPromise.then(
       result => {
@@ -1523,69 +1417,79 @@ export class AgyAdapter extends LlmAdapter {
     ).catch(() => {})
 
     const sanitizer = createOutputSanitizer()
-    let rawModelText = ''
     let modelText = ''
     let blockStarted = false
     let reasoningOpen = false
-    let reasoningText = ''
-    let stepCount = 0
+    let state = initialTurnState()
+    let partialFailureReason: string | undefined
     let turn: AcpTurnResult | undefined
+    // The banner belongs to no single update, so the block opens here. Every
+    // process line is appended to the mapped state, which is what the closing
+    // line and the final reasoning block report.
+    const openReasoning = (): StreamChunk[] => {
+      if (reasoningOpen) return []
+      reasoningOpen = true
+      const banner = reasoningBanner()
+      state = { ...state, reasoning: banner + state.reasoning }
+      return [
+        { type: 'block-start', index: ACP_REASONING_INDEX, blockType: 'reasoning' },
+        { type: 'reasoning-delta', index: ACP_REASONING_INDEX, text: banner },
+      ]
+    }
     try {
       for await (const update of queue) {
         telemetry.firstEventMs ??= Date.now() - dispatchStartedAt
         telemetry.eventCount += 1
         telemetry.eventCategoryCounts[update.sessionUpdate]
           = (telemetry.eventCategoryCounts[update.sessionUpdate] ?? 0) + 1
-        const text = acpTextOf(update)
-        if (text !== undefined && text.length > 0) {
-          rawModelText += text
-          // A tool-protocol turn streams the envelope JSON itself: it is not
-          // visible answer text, so it is consumed whole at the end instead.
-          if (toolProtocol !== undefined) continue
-          telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
-          if (!blockStarted) {
-            blockStarted = true
-            yield { type: 'block-start', index: 0, blockType: 'text' }
-          }
-          for (const clean of sanitizer.push(text)) {
-            modelText += clean
-            yield { type: 'text-delta', index: 0, text: clean }
-          }
-          continue
-        }
-        const thought = acpThoughtOf(update)
-        if (thought !== undefined && thought.length > 0) {
-          if (!reasoningOpen) {
-            reasoningOpen = true
-            yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-            reasoningText += reasoningBanner()
-            yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-          }
-          reasoningText += thought
-          yield { type: 'reasoning-delta', index: 1, text: thought }
-          continue
-        }
-        const progress = acpToolProgressLine(update)
-        if (progress !== undefined) {
-          if (!reasoningOpen) {
-            reasoningOpen = true
-            yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-            reasoningText += reasoningBanner()
-            yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-          }
-          stepCount += 1
+        if (update.sessionUpdate === 'tool_call') telemetry.toolEventCount += 1
+        const previous = state
+        const mapped = mapUpdate(update, previous)
+        state = mapped.state
+        // A call seen for the first time is one process step; later updates for
+        // the same toolCallId only refine its projection.
+        if (mapped.state.toolCalls.length > previous.toolCalls.length) {
           telemetry.toolCallCount += 1
           telemetry.bridgeOutcome = 'mcp-tools'
-          reasoningText += progress
-          yield { type: 'reasoning-delta', index: 1, text: progress }
+        }
+        for (const chunk of mapped.chunks) {
+          if (chunk.type === 'text-delta') {
+            // A tool-protocol turn streams the envelope JSON itself: it is not
+            // visible answer text, so it is consumed whole at the end instead.
+            if (toolProtocol !== undefined) continue
+            telemetry.firstTextMs ??= Date.now() - dispatchStartedAt
+            if (!blockStarted) {
+              blockStarted = true
+              yield { type: 'block-start', index: 0, blockType: 'text' }
+            }
+            for (const clean of sanitizer.push(chunk.text)) {
+              modelText += clean
+              yield { type: 'text-delta', index: 0, text: clean }
+            }
+            continue
+          }
+          if (chunk.type !== 'reasoning-delta') continue
+          for (const opening of openReasoning()) yield opening
+          yield chunk
         }
       }
       turn = await turnPromise
     } catch (error) {
-      if (asLlmError(error).code === 'ABORTED') sanitizer.markAborted()
+      const failure = asLlmError(error)
+      if (failure.code === 'ABORTED') sanitizer.markAborted()
+      if (failure.code === 'TIMEOUT'
+        && observedConversationId !== undefined
+        && sessionKey !== undefined
+        && this.sessionMode === 'resume') {
+        telemetry.conversationId = observedConversationId
+        this.sessions.set(sessionKey, observedConversationId, fingerprintAfterTurn(options))
+      }
       if (modelText.trim().length > 0) {
         telemetry.partialAnswerDelivered = true
         telemetry.finalStatus = 'ERROR'
+        // The reason a cut-short turn was cut is the only trace the reader
+        // gets: the answer already streamed, and the host sees a stop.
+        partialFailureReason = asLlmError(error).message
       } else {
         throw error
       }
@@ -1599,9 +1503,10 @@ export class AgyAdapter extends LlmAdapter {
       telemetry.conversationId = turn.sessionId
       telemetry.finalStatus = turn.stopReason
     }
-    if (stepCount > 0) {
-      reasoningText += reasoningCloseLine(stepCount)
-      yield { type: 'reasoning-delta', index: 1, text: reasoningCloseLine(stepCount) }
+    if (state.toolCalls.length > 0) {
+      const closeLine = reasoningCloseLine(state.toolCalls.length)
+      state = { ...state, reasoning: state.reasoning + closeLine }
+      yield { type: 'reasoning-delta', index: ACP_REASONING_INDEX, text: closeLine }
     }
     const attemptUsage = turn?.usage === undefined
       ? undefined
@@ -1617,7 +1522,7 @@ export class AgyAdapter extends LlmAdapter {
         if (clean.length === 0) continue
         modelText += clean
       }
-      const finalResponse = rawModelText.trim().length === 0 ? undefined : rawModelText
+      const finalResponse = state.text.trim().length === 0 ? undefined : state.text
       if (finalResponse === undefined) {
         throw new ToolProtocolError(
           TOOL_PROTOCOL_RESPONSE_INVALID_CODE,
@@ -1650,7 +1555,7 @@ export class AgyAdapter extends LlmAdapter {
           yield { type: 'block-end', index: 0, block: { type: 'text', text: envelope.content } }
         }
         if (reasoningOpen) {
-          yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
+          yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: state.reasoning } }
         }
         if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -1664,13 +1569,16 @@ export class AgyAdapter extends LlmAdapter {
       yield { type: 'tool-call-delta', index: 0, id: callId, name: envelope.name, argumentsDelta: argumentsJson }
       yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: callId, name: envelope.name, arguments: argumentsJson } }
       if (reasoningOpen) {
-        yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
+        yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: state.reasoning } }
       }
       if (attemptUsage !== undefined) yield { type: 'usage', usage: attemptUsage }
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return { retryWithFullPrompt: false }
     }
-    const streamedPartialAnswer = failedTurn && modelText.trim().length > 0
+    // A turn that threw after streaming text keeps that text, so the reason it
+    // was cut has to ride the process block; a turn with no text still fails.
+    const streamedPartialAnswer = (failedTurn || partialFailureReason !== undefined)
+      && modelText.trim().length > 0
     if (failedTurn && !streamedPartialAnswer) {
       const code = classifyAgyFailure(String(stopReason), 'AGY_STATUS')
       throw new LlmError(
@@ -1693,20 +1601,16 @@ export class AgyAdapter extends LlmAdapter {
       yield { type: 'block-end', index: 0, block: { type: 'text', text: modelText } }
     }
     if (streamedPartialAnswer) {
-      const line = `[agy finished with error] ${stopReason}` + '\n\n'
-      if (!reasoningOpen) {
-        reasoningOpen = true
-        yield { type: 'block-start', index: 1, blockType: 'reasoning' }
-        reasoningText += reasoningBanner()
-        yield { type: 'reasoning-delta', index: 1, text: reasoningBanner() }
-      }
-      reasoningText += line
-      yield { type: 'reasoning-delta', index: 1, text: line }
+      const reason = partialFailureReason ?? String(stopReason)
+      const line = `[agy finished with error] ${reason}` + '\n\n'
+      for (const opening of openReasoning()) yield opening
+      state = { ...state, reasoning: state.reasoning + line }
+      yield { type: 'reasoning-delta', index: ACP_REASONING_INDEX, text: line }
     }
     if (reasoningOpen) {
-      yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: reasoningText } }
+      yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: state.reasoning } }
     }
-    if (!blockStarted && stepCount === 0 && telemetry.partialAnswerDelivered !== true) {
+    if (!blockStarted && state.toolCalls.length === 0 && telemetry.partialAnswerDelivered !== true) {
       this.markEmptyResponse(sessionKey)
       throw new LlmError(
         'AGY completed without a text response',
@@ -2003,6 +1907,10 @@ export class AgyAdapter extends LlmAdapter {
       // One attempt path: every turn is an ACP turn. Resume is an optimisation,
       // never a requirement: any failure while resuming drops the binding and
       // replays the full history against a fresh session instead of failing.
+      // The bridge's endpoint is only knowable now: the descriptor carries the
+      // live loopback URL and token, so it is read per request, not cached.
+      const mcpServerDescriptor = useToolBridge ? toolBridge?.describe?.() : undefined
+      const mcpServers = mcpServerDescriptor === undefined ? undefined : [mcpServerDescriptor]
       let requestedConversationId = sessionKey === undefined || this.sessionMode === 'full'
         ? undefined
         : this.sessions.get(sessionKey)?.agySessionId
@@ -2014,6 +1922,7 @@ export class AgyAdapter extends LlmAdapter {
       while (acpAttempt < 3 + this.toolProtocolRepairRetries) {
         acpAttempt += 1
         telemetry.attempt = acpAttempt
+        telemetry.processAttemptCount += 1
         let outcome: AttemptOutcome
         try {
           outcome = yield* this.streamAcpAttempt(
@@ -2030,6 +1939,7 @@ export class AgyAdapter extends LlmAdapter {
             protocolRepairReason,
             useToolBridge,
             cancelledBinding,
+            mcpServers,
             idleControl,
           )
           protocolRepair = false

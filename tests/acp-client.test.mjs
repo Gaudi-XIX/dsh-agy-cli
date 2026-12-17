@@ -123,6 +123,30 @@ test('session streams updates and returns the prompt result', async () => {
   }
 })
 
+test('session/new carries the MCP servers the host handed over', async () => {
+  const acp = client('echo-mcp')
+  const session = new AcpSession(acp)
+  const servers = [{
+    name: 'dsh',
+    type: 'http',
+    url: 'http://127.0.0.1:4321/mcp',
+    headers: { Authorization: 'Bearer fixture' },
+  }]
+  try {
+    await session.newSession({ cwd: process.cwd(), mcpServers: servers })
+    const texts = []
+    await session.prompt([{ type: 'text', text: 'hi' }], {
+      onUpdate: update => {
+        if (typeof update.content?.text === 'string') texts.push(update.content.text)
+      },
+      timeoutMs: 5_000,
+    })
+    assert.deepEqual(JSON.parse(texts[0]), servers)
+  } finally {
+    await acp.close()
+  }
+})
+
 test('session answers an agent-initiated permission request', async () => {
   const acp = client('echo')
   const seen = []
