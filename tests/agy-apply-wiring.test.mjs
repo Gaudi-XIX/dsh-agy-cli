@@ -179,19 +179,6 @@ async function waitFor(check, description, timeoutMs = 4000) {
   }
 }
 
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
-function hasDshAllowRule(agySettingsRoot) {
-  const allow = readJson(join(agySettingsRoot, 'settings.json'))?.permissions?.allow
-  return Array.isArray(allow) && allow.some(rule => typeof rule === 'string' && rule.startsWith('mcp(dsh/'))
-}
-
 before(() => {
   assert.equal(homedir(), tmpHome, 'the test home must be the mkdtemp sandbox')
 })
@@ -288,7 +275,7 @@ test('C4 (agy + dsh-owned): mounts template-check and bridge effects, AgyAdapter
   await Promise.all(state.disposers.map(disposer => disposer()))
 })
 
-test('C4 (agy + dsh-owned): bridge lifecycle writes mcp_config.json and is removed again', { skip }, async () => {
+test('C4 (agy + dsh-owned): bridge lifecycle mounts the in-band route and writes no AGY files', { skip }, async () => {
   const dirs = sandboxFor('c4-bridge')
   const webServer = fakeWebServer()
   const { ctx, state } = fakeContext({ webServer })
@@ -301,24 +288,16 @@ test('C4 (agy + dsh-owned): bridge lifecycle writes mcp_config.json and is remov
   assert.match(mcpPath, /^\/api\/dsh-agy-cli\/mcp\/[0-9a-f]{32}$/)
   assert.equal(webServer.routes.get(mcpPath).kind, 'exact')
 
-  const configPath = mcpConfigPath(dirs.agyConfig)
-  const entry = await waitFor(() => readJson(configPath)?.mcpServers?.dsh, 'mcpServers.dsh')
-  assert.equal(entry.type, 'http')
-  assert.match(entry.url, /^http:\/\/127\.0\.0\.1:43117\/api\/dsh-agy-cli\/mcp\/[0-9a-f]{32}$/)
-  assert.equal(entry.headers['x-dsh-owner'], 'dsh-agy-cli')
-  assert.match(entry.headers.authorization, /^Bearer [0-9a-f]{64}$/)
-
-  await waitFor(() => hasDshAllowRule(dirs.agySettings), 'the DSH allow rule in settings.json')
+  // The connection travels in-band. AGY's own files are the user's, so a live
+  // bridge leaves no server entry and no allow rule behind.
+  assert.equal(existsSync(mcpConfigPath(dirs.agyConfig)), false, 'no mcp_config.json is written')
+  assert.equal(existsSync(join(dirs.agySettings, 'settings.json')), false, 'no settings.json is written')
 
   assert.equal(state.disposers.length, 2)
   await Promise.all(state.disposers.map(disposer => disposer()))
 
   await waitFor(() => !webServer.routes.has(mcpPath), 'the MCP route to be released')
-  await waitFor(
-    () => readJson(configPath)?.mcpServers?.dsh === undefined,
-    'mcpServers.dsh to be removed',
-  )
-  await waitFor(() => !hasDshAllowRule(dirs.agySettings), 'the DSH allow rule to be removed from settings.json')
+  assert.equal(existsSync(mcpConfigPath(dirs.agyConfig)), false, 'dispose writes nothing either')
 })
 
 test('renameWithRetry M1: two EPERM then success retries with 40/80ms backoff', { skip }, async () => {

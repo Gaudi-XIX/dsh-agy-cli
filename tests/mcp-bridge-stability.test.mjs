@@ -98,28 +98,28 @@ async function waitFor(check, timeoutMs = 15000, intervalMs = 10) {
     await tick(intervalMs)
   }
 }
-const readConfig = root => readFile(join(root, 'mcp_config.json'), 'utf8')
-const readEntry = async root => JSON.parse(await readConfig(root)).mcpServers[AGY_MCP_SERVER_NAME]
-async function hasBridgeAllowRule(root) {
-  try {
-    const settings = JSON.parse(await readFile(join(root, 'settings.json'), 'utf8'))
-    const allow = settings.permissions?.allow
-    return Array.isArray(allow) && allow.some(rule => typeof rule === 'string' && rule.startsWith(`mcp(${AGY_MCP_SERVER_NAME}/`))
-  } catch {
-    return false
-  }
+
+// The bridge ships its connection in-band and writes nothing into AGY's own
+// files. Both assertions are per-test invariants: a stability test that leaves
+// a config behind has already failed the contract.
+async function assertNoAgyWrites(root) {
+  assert.equal(await readFile(join(root, 'mcp_config.json'), 'utf8').catch(() => undefined), undefined,
+    'no server entry is written to AGY config')
+  assert.equal(await readFile(join(root, 'settings.json'), 'utf8').catch(() => undefined), undefined,
+    'no allow rule is written to AGY settings')
 }
-async function settleRelease(root, key, configRoot) {
-  releaseDshMcpBridge(root, key)
+
+const descriptorUrl = bridge => new URL(bridge.describe().url)
+const descriptorToken = bridge => bridge.describe().headers[0].value
+
+async function settleRelease(root, key, webServer) {
+  await releaseDshMcpBridge(root, key)
   try {
-    await waitFor(async () => (await readEntry(configRoot)) === undefined && !(await hasBridgeAllowRule(configRoot)))
+    await waitFor(() => webServer.routes.size === 0)
   } catch (error) {
-    const entry = await readEntry(configRoot).catch(() => 'UNREADABLE')
-    const allow = await hasBridgeAllowRule(configRoot)
-    const settings = await readFile(join(configRoot, 'settings.json'), 'utf8').catch(e => `ERR ${e.message}`)
     const state = root[Symbol.for('dsh-agy-cli.mcpBridgeState')]
     const live = state?.live?.has(key)
-    throw new Error(`settleRelease timed out: entry=${JSON.stringify(entry)} allow=${allow} live=${live} settings=${settings}`, { cause: error })
+    throw new Error(`settleRelease timed out: routes=${webServer.routes.size} live=${live}`, { cause: error })
   }
   await tick(20)
 }
@@ -133,29 +133,32 @@ test('same identity mount keeps route and token, and rejects a wrong token', asy
     assert.equal(first.active, true)
     const path = new URL(first.url).pathname
     assert.equal(path, `/api/dsh-agy-cli/mcp/${identity.routeSegment}`)
-    const configBefore = await readConfig(configRoot)
+    assert.equal(first.describe().url, first.url)
+    assert.equal(descriptorToken(first), `Bearer ${identity.token}`)
 
     const wrong = await postRoute(webServer, path, 'wrong-token', initializeFrame(1))
     assert.equal(wrong.status, 401)
 
     await first.dispose()
     assert.equal(webServer.routes.size, 0)
+    await assertNoAgyWrites(configRoot)
 
     const second = await startDshMcpBridge(bridgeOptions(webServer, configRoot, { identity }))
     assert.equal(second.active, true)
     assert.equal(new URL(second.url).pathname, path)
     assert.equal(second.endpoint.token, identity.token)
+    assert.equal(descriptorUrl(second).pathname, path)
     const initialize = await postRoute(webServer, path, identity.token, initializeFrame(2))
     assert.equal(initialize.status, 200)
-    assert.equal(JSON.parse(initialize.body).result.serverInfo.name, 'dsh')
-    assert.equal(await readConfig(configRoot), configBefore)
+    assert.equal(JSON.parse(initialize.body).result.serverInfo.name, AGY_MCP_SERVER_NAME)
+    await assertNoAgyWrites(configRoot)
     await second.dispose()
   } finally {
     await rm(configRoot, { recursive: true, force: true })
   }
 })
 
-test('release, retain, and acquire reuse the live bridge without config churn', async () => {
+test('release, retain, and acquire reuse the live bridge without remounting', async () => {
   const root = {}
   const configRoot = await mkdtemp(join(tmpdir(), 'agy-mcp-retain-'))
   try {
@@ -165,7 +168,6 @@ test('release, retain, and acquire reuse the live bridge without config churn', 
     const first = await acquireDshMcpBridge(root, key, bridgeOptions(webServer, configRoot, { tools }))
     assert.equal(first.active, true)
     const path = new URL(first.url).pathname
-    const configBefore = await readConfig(configRoot)
 
     releaseDshMcpBridge(root, key)
     retainDshMcpBridge(root, key)
@@ -184,9 +186,10 @@ test('release, retain, and acquire reuse the live bridge without config churn', 
     assert.strictEqual(third, first, 'logger and lookup changes do not rebuild the bridge')
     assert.equal(webServer.routes.size, 1, 'no duplicate route is mounted')
     assert.equal(new URL(third.url).pathname, path)
-    assert.equal(await readConfig(configRoot), configBefore)
+    assert.equal(third.describe().url, third.url)
 
-    await settleRelease(root, key, configRoot)
+    await settleRelease(root, key, webServer)
+    await assertNoAgyWrites(configRoot)
   } finally {
     await rm(configRoot, { recursive: true, force: true })
   }
@@ -201,12 +204,11 @@ test('release timer disposes the bridge and the next acquire reuses the first id
     const first = await acquireDshMcpBridge(root, key, bridgeOptions(webServer, configRoot))
     const identity = first.identity
     const path = new URL(first.url).pathname
-    const configBefore = await readConfig(configRoot)
     assert.ok(webServer.routes.has(path))
 
-    await settleRelease(root, key, configRoot)
+    await settleRelease(root, key, webServer)
     assert.equal(webServer.routes.size, 0, 'the release timer disposes the endpoint')
-    assert.equal(await readEntry(configRoot), undefined, 'the release timer unregisters the AGY entry')
+    await assertNoAgyWrites(configRoot)
 
     const second = await acquireDshMcpBridge(root, key, bridgeOptions(webServer, configRoot))
     assert.equal(second.active, true, second.inactiveReason)
@@ -214,17 +216,18 @@ test('release timer disposes the bridge and the next acquire reuses the first id
     assert.strictEqual(second.identity, identity)
     assert.equal(new URL(second.url).pathname, path)
     assert.equal(second.endpoint.token, identity.token)
-    const entry = await readEntry(configRoot)
-    assert.equal(entry.url, JSON.parse(configBefore).mcpServers[AGY_MCP_SERVER_NAME].url)
-    assert.equal(entry.headers.authorization, `Bearer ${identity.token}`)
+    assert.equal(descriptorToken(second), `Bearer ${identity.token}`)
+    assert.equal(descriptorUrl(second).pathname, path)
+    assert.equal(webServer.routes.size, 1)
+    await assertNoAgyWrites(configRoot)
 
-    await settleRelease(root, key, configRoot)
+    await settleRelease(root, key, webServer)
   } finally {
     await rm(configRoot, { recursive: true, force: true })
   }
 })
 
-test('webServer change rebuilds the bridge but keeps identity and AGY entry unchanged', async () => {
+test('webServer change rebuilds the bridge but keeps identity and descriptor unchanged', async () => {
   const root = {}
   const configRoot = await mkdtemp(join(tmpdir(), 'agy-mcp-webserver-'))
   try {
@@ -234,7 +237,6 @@ test('webServer change rebuilds the bridge but keeps identity and AGY entry unch
     const first = await acquireDshMcpBridge(root, key, bridgeOptions(firstWebServer, configRoot))
     const identity = first.identity
     const path = new URL(first.url).pathname
-    const configBefore = await readConfig(configRoot)
 
     const second = await acquireDshMcpBridge(root, key, bridgeOptions(secondWebServer, configRoot))
     assert.notStrictEqual(second, first)
@@ -243,12 +245,13 @@ test('webServer change rebuilds the bridge but keeps identity and AGY entry unch
     assert.equal(secondWebServer.routes.size, 1)
     assert.equal(second.url, first.url)
     assert.equal(new URL(second.url).pathname, path)
-    assert.equal(await readConfig(configRoot), configBefore)
+    assert.deepEqual(second.describe(), first.describe(), 'the in-band descriptor survives the rebuild')
+    await assertNoAgyWrites(configRoot)
 
     const initialize = await postRoute(secondWebServer, path, identity.token, initializeFrame(7))
     assert.equal(initialize.status, 200)
 
-    await settleRelease(root, key, configRoot)
+    await settleRelease(root, key, secondWebServer)
   } finally {
     await rm(configRoot, { recursive: true, force: true })
   }
@@ -264,7 +267,6 @@ test('tool allowlist content change rebuilds while the first identity survives',
     const options = bridgeOptions(webServer, configRoot, { tools, toolAllowlist: ['read'] })
     const first = await acquireDshMcpBridge(root, key, options)
     const identity = first.identity
-    const configBefore = await readConfig(configRoot)
 
     const same = await acquireDshMcpBridge(root, key, bridgeOptions(webServer, configRoot, {
       tools,
@@ -281,9 +283,10 @@ test('tool allowlist content change rebuilds while the first identity survives',
     assert.strictEqual(rebuilt.identity, identity)
     assert.equal(webServer.routes.size, 1, 'rebuild replaces the old route')
     assert.equal(new URL(rebuilt.url).pathname, new URL(first.url).pathname)
-    assert.equal(await readConfig(configRoot), configBefore)
+    assert.deepEqual(rebuilt.describe(), first.describe(), 'the in-band descriptor is unchanged')
+    await assertNoAgyWrites(configRoot)
 
-    await settleRelease(root, key, configRoot)
+    await settleRelease(root, key, webServer)
   } finally {
     await rm(configRoot, { recursive: true, force: true })
   }

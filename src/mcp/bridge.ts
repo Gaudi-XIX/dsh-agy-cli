@@ -1,10 +1,12 @@
 /**
  * The runtime half of the MCP bridge.
  *
- * `agy-registration.ts` owns the AGY config-file side (write on activate,
- * remove on dispose); this module owns the live half: the projected tool set,
- * the loopback HTTP endpoint on the host's `webServer` carrier, and the
- * `tools/call` round-trip back into the DSH tool pipeline.
+ * The AGY side of this bridge is in-band only: `describe()` produces the
+ * `mcpServers` descriptor the ACP transport hands to `session/new`. Nothing is
+ * written to AGY's config files any more; a start-time cleanup removes what
+ * earlier versions registered there. This module owns the live half: the
+ * projected tool set, the loopback HTTP endpoint on the host's `webServer`
+ * carrier, and the `tools/call` round-trip back into the DSH tool pipeline.
  *
  * One deliberate asymmetry: listing tools is dynamic (the DSH registry can
  * change between turns), while execution always goes through
@@ -23,15 +25,7 @@ import {
   type McpEndpointIdentity,
 } from './endpoint.js'
 export type { DshWebServerLike, McpEndpoint, McpEndpointIdentity }
-import {
-  agyConfigRoot,
-  agySettingsRoot,
-  readAgyMcpRegistration,
-  registerAgyMcpServer,
-  unregisterAgyMcpServer,
-  AGY_MCP_SERVER_NAME,
-  type AgyMcpRegistrationState,
-} from './agy-registration.js'
+import { agyConfigRoot, agySettingsRoot, AGY_MCP_SERVER_NAME } from './agy-registration.js'
 import {
   projectDshTools,
   hasDshToolReader,
@@ -124,21 +118,16 @@ export interface DshMcpBridgeOptions {
   readonly serverVersion: string
   /** First-mount MCP identity reused when this bridge is rebuilt. */
   readonly identity?: McpEndpointIdentity
-  /** Overrides the AGY MCP-config root; tests pass a temporary directory. */
+  /** Overrides the AGY MCP-config root for the legacy-registration cleanup; tests pass a temporary directory. */
   readonly agyConfigRoot?: string | undefined
   /**
-   * Overrides the AGY settings root. `agySettingsRoot()` is the production
-   * default (the outer directory); this knob only exists so a test can keep
-   * both files in one temporary directory. `agyConfigRoot` above only affects
-   * `mcp_config.json` — it never decides where `settings.json` lives.
+   * Overrides the AGY settings root for the legacy-registration cleanup.
+   * `agySettingsRoot()` is the production default (the outer directory); this
+   * knob only exists so a test can keep both files in one temporary directory.
+   * `agyConfigRoot` above only affects `mcp_config.json` — it never decides
+   * where `settings.json` lives.
    */
   readonly agySettingsRoot?: string | undefined
-  /**
-   * Injected for tests; defaults to doing nothing. `ensureRegistered` awaits it
-   * between the read verdict and the repair write — the window where an
-   * external writer can turn the entry foreign.
-   */
-  readonly beforeRegistrationWrite?: (() => Promise<void>) | undefined
   readonly logger?: (message: string) => void
   /**
    * `onToolActivity`: activity signal around host tool execution: 'start' right before the host
@@ -152,8 +141,32 @@ export interface DshMcpBridgeOptions {
   readonly onToolActivity?: (phase: 'start' | 'end', sessionHandle: string) => void
 }
 
+/**
+ * The in-band MCP server descriptor the ACP client passes to `session/new`.
+ *
+ * AGY accepts `type: 'http'` servers there, connects eagerly, and keeps the
+ * session's server set across `session/resume`. `name` is the same `dsh` AGY
+ * used for the retired disk entry, so a cleaned-up host sees one namespace.
+ * A test cross-checks this literal against `AGY_MCP_SERVER_NAME`.
+ */
+export interface DshMcpServerDescriptor {
+  readonly type: 'http'
+  readonly name: 'dsh'
+  readonly url: string
+  readonly headers: readonly { readonly name: 'Authorization'; readonly value: string }[]
+}
+
+export function dshMcpServerDescriptor(url: string, token: string): DshMcpServerDescriptor {
+  return {
+    type: 'http',
+    name: 'dsh',
+    url,
+    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+  }
+}
+
 export interface DshMcpBridge {
-  /** The bridge is live: endpoint mounted and AGY config entry written. */
+  /** The bridge is live: endpoint mounted. */
   readonly active: boolean
   /** Why the bridge is not active, when it is not. */
   readonly inactiveReason: string | undefined
@@ -170,13 +183,11 @@ export interface DshMcpBridge {
    */
   readonly requestStats?: () => { readonly count: number; readonly lastAt: number | undefined }
   /**
-   * Re-read the registration file and correct drift through the single write
-   * path. Optional so hand-written bridge fakes stay valid; resolves, never
-   * throws — a broken registration must not abort a turn.
+   * The in-band `mcpServers` entry for `session/new`. The ACP client owns the
+   * session call, so the descriptor is passed rather than written to disk.
+   * Optional so hand-written bridge fakes stay valid.
    */
-  readonly ensureRegistered?: () => Promise<void>
-  /** Verdict from the last registration check this bridge performed. */
-  readonly registrationState?: () => AgyMcpRegistrationState
+  readonly describe?: () => DshMcpServerDescriptor
   readonly dispose: () => Promise<void>
 }
 
@@ -292,49 +303,6 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     return inactive('host webServer has not reported a listening port')
   }
   const liveUrl = endpoint.url
-  const registrationOptions = {
-    ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
-    ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
-    ...(options.logger === undefined ? {} : { logger: options.logger }),
-  }
-  // Event name: agy.mcp.registration (constant AGY_MCP_REGISTRATION_EVENT).
-  let registrationState: AgyMcpRegistrationState = { kind: 'consistent' }
-  const recordRegistration = (fields: Record<string, unknown>): void => {
-    appendAgyDiagnosticRecord({ event: AGY_MCP_REGISTRATION_EVENT, at: Date.now(), ...fields })
-  }
-
-  try {
-    // Reads come before writes: writing first makes our own entry the thing we
-    // then read, so the foreign and missing verdicts would never be reachable.
-    const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
-    if (observed.kind === 'unreadable') {
-      recordRegistration({ outcome: 'unreadable', message: observed.error })
-      endpoint.dispose()
-      return inactive(`AGY mcp_config.json is unreadable: ${observed.error}`)
-    } else if (observed.kind === 'foreign') {
-      registrationState = observed
-      recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: observed.currentUrl })
-    } else if (observed.kind === 'consistent') {
-      registrationState = observed
-    } else {
-      const written = await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
-      if (written) {
-        registrationState = { kind: 'consistent' }
-        recordRegistration({
-          outcome: 'rewritten',
-          previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
-          url: liveUrl,
-        })
-      } else {
-        // The entry changed between our read and this write: leave it alone.
-        registrationState = { kind: 'foreign', currentUrl: undefined }
-        recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: undefined })
-      }
-    }
-  } catch (error) {
-    endpoint.dispose()
-    return inactive(`AGY mcp_config.json update failed: ${error instanceof Error ? error.message : String(error)}`)
-  }
 
   let disposed = false
   return {
@@ -349,47 +317,12 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     url: liveUrl,
     setSession: handle => endpoint.setSession(handle),
     requestStats: () => endpoint.requestStats(),
-    ensureRegistered: async () => {
-      try {
-        const observed = await readAgyMcpRegistration({ url: liveUrl, token: endpoint.token, ...registrationOptions })
-        registrationState = observed
-        // Read-only when the file still points here: the per-turn check must
-        // not touch the AGY config on every spawn.
-        if (observed.kind === 'consistent') return
-        if (observed.kind === 'drift' || observed.kind === 'missing') {
-          await options.beforeRegistrationWrite?.()
-          const written = await registerAgyMcpServer({ url: liveUrl, token: endpoint.token }, registrationOptions)
-          if (written) {
-            registrationState = { kind: 'consistent' }
-            recordRegistration({
-              outcome: observed.kind,
-              previousUrl: observed.kind === 'drift' ? observed.currentUrl : undefined,
-              url: liveUrl,
-            })
-          } else {
-            // The entry changed between our read and this write: leave it alone.
-            registrationState = { kind: 'foreign', currentUrl: undefined }
-            recordRegistration({ outcome: 'foreign-entry', url: liveUrl, currentUrl: undefined })
-          }
-          return
-        }
-        recordRegistration({ outcome: observed.kind, url: liveUrl })
-      } catch (error) {
-        // A broken config must not abort the turn that is about to spawn AGY.
-        recordRegistration({ outcome: 'check-failed', message: error instanceof Error ? error.message : String(error) })
-      }
-    },
-    registrationState: () => registrationState,
+    describe: () => dshMcpServerDescriptor(liveUrl, endpoint.token),
     dispose: async () => {
       if (disposed) return
       disposed = true
       sessionMountedTools.clear()
       endpoint.dispose()
-      await unregisterAgyMcpServer({
-        ...(options.agyConfigRoot === undefined ? {} : { configRoot: options.agyConfigRoot }),
-        ...(options.agySettingsRoot === undefined ? {} : { settingsRoot: options.agySettingsRoot }),
-        ...(options.logger === undefined ? {} : { logger: options.logger }),
-      }).catch(() => {})
     },
   }
 }

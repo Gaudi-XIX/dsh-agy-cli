@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
   McpServerSession,
@@ -11,18 +13,20 @@ import {
 } from '../lib/mcp/protocol.js'
 import { projectDshTools, validateToolArguments } from '../lib/mcp/tool-projection.js'
 import { mountMcpEndpoint } from '../lib/mcp/endpoint.js'
-import {
-  AGY_MCP_SERVER_NAME,
-  isOwnedEntry,
-  registerAgyMcpServer,
-  unregisterAgyMcpServer,
-} from '../lib/mcp/agy-registration.js'
-import { startDshMcpBridge } from '../lib/mcp/bridge.js'
+import { AGY_MCP_SERVER_NAME } from '../lib/mcp/agy-registration.js'
+import { dshMcpServerDescriptor, startDshMcpBridge } from '../lib/mcp/bridge.js'
 
 /** A fake host HTTP carrier that records the routes plugins claim. */
 // The host settles one assistant step as a batch; a bridge call is a batch of
 // one. These mocks answer in the same shape production returns.
 const batchOf = (exec, result) => ({ results: [{ callId: exec.calls[0].id, result }] })
+
+function bridgeTools() {
+  return {
+    schemas: () => [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+    execute: async exec => batchOf(exec, { isError: false, value: 'ok', content: [{ type: 'text', text: 'ok' }] }),
+  }
+}
 
 function fakeWebServer(port = 43117) {
   const routes = new Map()
@@ -443,111 +447,83 @@ test('the endpoint completes an initialize handshake over HTTP', async () => {
   assert.equal(JSON.parse(body).result.serverInfo.name, 'dsh')
 })
 
-test('AGY MCP registration writes an owned entry and preserves foreign servers', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-reg-'))
+test('the bridge describes itself in-band and writes no AGY config', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-inband-'))
   try {
-    await mkdir(root, { recursive: true })
-    const configPath = join(root, 'mcp_config.json')
-    await writeFile(configPath, JSON.stringify({
-      mcpServers: { someoneElse: { type: 'stdio', command: 'npx' } },
-    }), 'utf8')
-
-    await registerAgyMcpServer({ url: 'http://127.0.0.1:1234/x', token: 'tok' }, { configRoot: root, settingsRoot: root })
-    const written = JSON.parse(await readFile(configPath, 'utf8'))
-    assert.ok(written.mcpServers.someoneElse, 'foreign entry survives')
-    const entry = written.mcpServers[AGY_MCP_SERVER_NAME]
-    assert.equal(entry.url, 'http://127.0.0.1:1234/x')
-    assert.equal(entry.headers.authorization, 'Bearer tok')
-    assert.ok(isOwnedEntry(entry), 'entry is attributed to this plugin')
-
-    const removed = await unregisterAgyMcpServer({ configRoot: root, settingsRoot: root })
-    assert.equal(removed, true)
-    const after = JSON.parse(await readFile(configPath, 'utf8'))
-    assert.equal(after.mcpServers[AGY_MCP_SERVER_NAME], undefined)
-    assert.ok(after.mcpServers.someoneElse, 'foreign entry still survives cleanup')
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('AGY MCP cleanup leaves a foreign server that happens to be named dsh', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-foreign-'))
-  try {
-    const configPath = join(root, 'mcp_config.json')
-    await writeFile(configPath, JSON.stringify({
-      mcpServers: { [AGY_MCP_SERVER_NAME]: { type: 'http', url: 'http://example.test/mcp' } },
-    }), 'utf8')
-    const removed = await unregisterAgyMcpServer({ configRoot: root, settingsRoot: root })
-    assert.equal(removed, false)
-    const after = JSON.parse(await readFile(configPath, 'utf8'))
-    assert.ok(after.mcpServers[AGY_MCP_SERVER_NAME], 'user-managed server is not deleted')
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('AGY MCP registration refuses to overwrite a foreign server named dsh', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-refuse-'))
-  try {
-    const configPath = join(root, 'mcp_config.json')
-    const original = JSON.stringify({
-      mcpServers: { [AGY_MCP_SERVER_NAME]: { type: 'http', url: 'http://example.test/mcp' } },
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: bridgeTools(),
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
     })
-    await writeFile(configPath, original, 'utf8')
+    try {
+      assert.equal(bridge.active, true)
+      assert.equal(typeof bridge.describe, 'function')
+      assert.deepEqual(bridge.describe(), {
+        type: 'http',
+        name: AGY_MCP_SERVER_NAME,
+        url: bridge.url,
+        headers: [{ name: 'Authorization', value: `Bearer ${bridge.endpoint.token}` }],
+      })
+      // The connection is the mounted loopback route, and the token in the
+      // descriptor is the one that route accepts.
+      assert.match(bridge.describe().url, /^http:\/\/127\.0\.0\.1:43117\/api\/dsh-agy-cli\/mcp\/[0-9a-f]{32}$/)
+    } finally {
+      await bridge.dispose()
+    }
 
-    const written = await registerAgyMcpServer(
-      { url: 'http://127.0.0.1:9/x', token: 'tok' },
-      { configRoot: root, settingsRoot: root },
+    assert.equal(
+      await readFile(join(root, 'mcp_config.json'), 'utf8').catch(() => undefined),
+      undefined,
+      'no server entry is written to AGY config',
     )
-
-    assert.equal(written, false, 'a foreign entry is reported, not adopted')
-    assert.equal(await readFile(configPath, 'utf8'), original, 'the config is byte-for-byte unchanged')
-    assert.equal((await readFile(configPath, 'utf8')).includes('http://127.0.0.1:9/x'), false)
-    assert.equal(await readFile(join(root, 'settings.json'), 'utf8').catch(() => undefined), undefined,
-      'no allow rule is written for a server this plugin does not own')
+    assert.equal(
+      await readFile(join(root, 'settings.json'), 'utf8').catch(() => undefined),
+      undefined,
+      'no allow rule is written to AGY settings',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test('AGY settings are written one directory above the MCP config, not beside it', async () => {
-  // Measured against the real CLI: a rule placed in the `settings.json` next to
-  // `mcp_config.json` never reaches the Allow table AGY logs at startup, while
-  // the same rule one level up does. Writing both into one root looks correct
-  // on disk and then auto-denies every MCP call in headless mode.
-  //
-  // Both roots are passed explicitly here, so this pins where each file goes:
-  // the settings under the settings root, never beside the MCP config.
-  const cliRoot = await mkdtemp(join(tmpdir(), 'agy-cli-root-'))
-  const settingsRoot = await mkdtemp(join(tmpdir(), 'agy-settings-root-'))
+test('an unreadable AGY config no longer keeps the bridge down', async () => {
+  // Before the in-band transport, a config this process could not rewrite made
+  // the bridge refuse to start. The file is the user's and nothing here writes
+  // it any more, so a broken one must not take the tool bridge with it.
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-broken-'))
   try {
-    await registerAgyMcpServer(
-      { url: 'http://127.0.0.1:1234/x', token: 'tok', toolNames: ['read', 'write'] },
-      { settingsRoot, configRoot: cliRoot },
-    )
-
-    const mcpConfig = JSON.parse(await readFile(join(cliRoot, 'mcp_config.json'), 'utf8'))
-    assert.ok(mcpConfig.mcpServers[AGY_MCP_SERVER_NAME], 'the MCP server entry lives in the nested root')
-
-    const settings = JSON.parse(await readFile(join(settingsRoot, 'settings.json'), 'utf8'))
-    // One server-scoped wildcard, not one rule per tool. AGY matches
-    // `mcp(<server>/*)` — the syntax its own binary documents for the bundled
-    // `chrome_devtools` server — so DSH-side grants stay the only control point
-    // and adding a DSH tool needs no rewrite of this file. Enumerating tools was
-    // the old behaviour and is what made every tool-set change a config churn.
-    assert.deepEqual(settings.permissions.allow, [`mcp(${AGY_MCP_SERVER_NAME}/*)`])
-
-    await unregisterAgyMcpServer({ settingsRoot, configRoot: cliRoot })
-    const cleared = JSON.parse(await readFile(join(settingsRoot, 'settings.json'), 'utf8'))
-    assert.equal(
-      (cleared.permissions?.allow ?? []).some(rule => rule.startsWith(`mcp(${AGY_MCP_SERVER_NAME}/`)),
-      false,
-      'cleanup removes the wildcard rule',
-    )
+    await writeFile(join(root, 'mcp_config.json'), '{"mcpServers": {', 'utf8')
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: bridgeTools(),
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+    try {
+      assert.equal(bridge.active, true)
+      assert.equal(webServer.routes.size, 1)
+    } finally {
+      await bridge.dispose()
+    }
+    assert.equal(await readFile(join(root, 'mcp_config.json'), 'utf8'), '{"mcpServers": {',
+      'the unreadable file is left byte-for-byte alone')
   } finally {
-    await rm(cliRoot, { recursive: true, force: true })
-    await rm(settingsRoot, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
+})
+
+test('bridge.ts names the in-band server dsh and generates no hash suffix', () => {
+  const source = readFileSync(fileURLToPath(new URL('../src/mcp/bridge.ts', import.meta.url)), 'utf8')
+  assert.ok(source.includes(`name: 'dsh'`), 'the descriptor carries the literal dsh name')
+  // `dsh_discover_tools` is a tool name that predates this change; the retired
+  // namespace was the server name plus a hex hash (`dsh_e29bbd06`).
+  assert.equal(/dsh_[0-9a-f]{4,}/.test(source), false,
+    'the retired `dsh_<hash>` server namespace must not come back')
 })
 
 test('the bridge executes a tool through the host pipeline with the resolved agent', async () => {
@@ -600,8 +576,11 @@ test('the bridge executes a tool through the host pipeline with the resolved age
 
     await bridge.dispose()
     assert.equal(webServer.routes.size, 0, 'dispose releases the route')
-    const config = JSON.parse(await readFile(join(root, 'mcp_config.json'), 'utf8'))
-    assert.equal(config.mcpServers[AGY_MCP_SERVER_NAME], undefined, 'dispose unregisters the AGY server')
+    assert.equal(
+      await readFile(join(root, 'mcp_config.json'), 'utf8').catch(() => undefined),
+      undefined,
+      'the bridge never wrote an AGY config entry to unregister',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
