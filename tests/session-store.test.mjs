@@ -13,8 +13,8 @@ const FILE_STORE_URL = new URL('../lib/session/file-store.js', import.meta.url).
 test('InMemorySessionStore creates detached records and supports deletion', () => {
   const store = new InMemorySessionStore()
   const record = store.set('session-a', 'conversation-a')
-  assert.equal(record.conversationId, 'conversation-a')
-  assert.deepEqual(store.get('session-a')?.conversationId, 'conversation-a')
+  assert.equal(record.agySessionId, 'conversation-a')
+  assert.deepEqual(store.get('session-a')?.agySessionId, 'conversation-a')
   assert.equal(store.delete('session-a'), true)
   assert.equal(store.get('session-a'), undefined)
   assert.equal(store.delete('session-a'), false)
@@ -47,7 +47,7 @@ test('FileSessionStore keeps the conversation binding across instances', () => {
     new FileSessionStore({ path }).set('session-a', 'conversation-a')
 
     const reopened = new FileSessionStore({ path })
-    assert.equal(reopened.get('session-a')?.conversationId, 'conversation-a')
+    assert.equal(reopened.get('session-a')?.agySessionId, 'conversation-a')
     assert.equal(JSON.parse(readFileSync(path, 'utf8')).sessions[0].sessionId, 'session-a')
 
     reopened.delete('session-a')
@@ -128,13 +128,13 @@ test('FileSessionStore degrades to memory when the file is corrupt or unwritable
     const store = new FileSessionStore({ path: corrupt })
     // A broken map must not throw and must not lose a fresh binding.
     assert.equal(store.get('anything'), undefined)
-    assert.equal(store.set('session-b', 'conversation-b').conversationId, 'conversation-b')
+    assert.equal(store.set('session-b', 'conversation-b').agySessionId, 'conversation-b')
 
     // A path whose parent cannot hold a file: writes fail silently, reads work.
     const blockedPath = join(dir, 'corrupt.json', 'nested.json')
     const blocked = new FileSessionStore({ path: blockedPath })
-    assert.equal(blocked.set('session-c', 'conversation-c').conversationId, 'conversation-c')
-    assert.equal(blocked.get('session-c')?.conversationId, 'conversation-c')
+    assert.equal(blocked.set('session-c', 'conversation-c').agySessionId, 'conversation-c')
+    assert.equal(blocked.get('session-c')?.agySessionId, 'conversation-c')
     assert.equal(new FileSessionStore({ path: blockedPath }).get('session-c'), undefined)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -153,7 +153,7 @@ test('FileSessionStore prunes aged records on load and evicts past the cap', () 
 
     assert.equal(new FileSessionStore({ path, now: () => 2_000, maxAgeMs: 500 }).get('old'), undefined)
     assert.equal(new FileSessionStore({ path, now: () => 2_000, maxAgeMs: 500 }).get('recent')
-      ?.conversationId, 'conversation-recent')
+      ?.agySessionId, 'conversation-recent')
 
     const capped = new FileSessionStore({ path: join(dir, 'capped.json'), now: () => 5_000, maxRecords: 2 })
     capped.set('s1', 'c1')
@@ -179,7 +179,7 @@ test('markCancelled keeps the conversation and fingerprint and flags the record'
 
   assert.equal(store.markCancelled('session-a'), true)
   const record = store.get('session-a')
-  assert.equal(record?.conversationId, 'conversation-a')
+  assert.equal(record?.agySessionId, 'conversation-a')
   assert.equal(record?.cancelled, true)
   assert.equal(record?.chainHash, fingerprint.chainHash)
   assert.equal(record?.messageCount, fingerprint.messageCount)
@@ -214,7 +214,7 @@ test('FileSessionStore.markCancelled persists so a new instance reads the flag b
     const reopened = new FileSessionStore({ path })
     const record = reopened.get('session-cancel')
     assert.equal(record?.cancelled, true)
-    assert.equal(record?.conversationId, 'conversation-cancel')
+    assert.equal(record?.agySessionId, 'conversation-cancel')
     assert.equal(record?.chainHash, fingerprint.chainHash)
     assert.equal(record?.messageCount, fingerprint.messageCount)
     assert.deepEqual(record?.tailHashes, fingerprint.tailHashes)
@@ -250,7 +250,7 @@ test('SessionRegistry reads through a FileSessionStore so resume survives restar
     const before = new SessionRegistry(new FileSessionStore({ path }))
     before.set('session-d', 'conversation-d')
     const after = new SessionRegistry(new FileSessionStore({ path }))
-    assert.equal(after.get('session-d')?.conversationId, 'conversation-d')
+    assert.equal(after.get('session-d')?.agySessionId, 'conversation-d')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

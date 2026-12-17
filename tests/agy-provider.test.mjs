@@ -2368,7 +2368,7 @@ test('AgyAdapter maps a DSH Session to --conversation and sends only the new tur
   assert.match(captured[0].prompt, /first/)
   assert.doesNotMatch(captured[1].prompt, /first/)
   assert.match(captured[1].prompt, /second/)
-  assert.equal(adapter.getSession(sessionId)?.conversationId, 'conversation-a')
+  assert.equal(adapter.getSession(sessionId)?.agySessionId, 'conversation-a')
   assert.equal(adapter.clearSession(sessionId), true)
   assert.equal(adapter.getSession(sessionId), undefined)
 })
@@ -2434,7 +2434,7 @@ test('AgyAdapter abandons the old AGY conversation when the DSH history prefix w
   assert.equal(captured[1].conversation, undefined, 'the stale conversation id must not be reused')
   assert.match(captured[1].prompt, /EDITED question/, 'the turn replays the full edited history')
   const rebuilt = adapter.getSession(sessionId)
-  assert.equal(rebuilt?.conversationId, 'conversation-1', 'a fresh binding is stored for the next turn')
+  assert.equal(rebuilt?.agySessionId, 'conversation-1', 'a fresh binding is stored for the next turn')
   assert.equal(rebuilt?.messageCount, 3)
 })
 
@@ -2552,7 +2552,7 @@ test('AgyAdapter keeps the AGY conversation when the history front shrank and th
   assert.equal(captured[1].conversation, 'conversation-tail', 'the binding survives a front-only shrink')
   assert.match(captured[1].prompt, /after compaction/)
   assert.doesNotMatch(captured[1].prompt, /first question/)
-  assert.equal(adapter.getSession(sessionId)?.conversationId, 'conversation-tail')
+  assert.equal(adapter.getSession(sessionId)?.agySessionId, 'conversation-tail')
 })
 
 test('AgyAdapter bootstraps when the history shrank but the tail anchor no longer matches', async () => {
@@ -2584,7 +2584,7 @@ test('AgyAdapter bootstraps when the history shrank but the tail anchor no longe
 
   assert.equal(captured[1].conversation, undefined, 'a rewritten tail must not resume the old conversation')
   assert.match(captured[1].prompt, /EDITED third question/, 'the turn replays the full edited history')
-  assert.equal(adapter.getSession(sessionId)?.conversationId, 'conversation-1', 'a fresh binding is stored')
+  assert.equal(adapter.getSession(sessionId)?.agySessionId, 'conversation-1', 'a fresh binding is stored')
 })
 
 test('AgyAdapter bootstraps when the history did not shrink even though the tail is intact', async () => {
@@ -2664,7 +2664,7 @@ test('AgyAdapter resumes the same conversation after a cancelled turn and drops 
 
   const flagged = adapter.getSession(sessionId)
   assert.equal(flagged?.cancelled, true)
-  assert.equal(flagged?.conversationId, 'conversation-cancel', 'the binding survives the cancellation')
+  assert.equal(flagged?.agySessionId, 'conversation-cancel', 'the binding survives the cancellation')
   assert.match(flagged?.chainHash ?? '', /^[0-9a-f]{16}$/, 'the pre-turn fingerprint is written back with the flag')
 
   // The next turn resumes the same conversation; the orphaned tool result of

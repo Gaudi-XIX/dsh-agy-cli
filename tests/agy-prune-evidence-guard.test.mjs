@@ -66,7 +66,7 @@ test('FileSessionStore keeps a legal evidence pair through a round trip', () => 
     const fingerprint = { chainHash: 'b'.repeat(16), messageCount: 4, tailHashes: ['c'.repeat(16)], pruneProjectionHash: 'd'.repeat(16), toolResultTextLength: 6000 }
     new FileSessionStore({ path }).set('legal', 'conv-legal', fingerprint)
     const record = new FileSessionStore({ path }).get('legal')
-    assert.equal(record?.conversationId, 'conv-legal')
+    assert.equal(record?.agySessionId, 'conv-legal')
     assert.equal(record?.pruneProjectionHash, fingerprint.pruneProjectionHash)
     assert.equal(record?.toolResultTextLength, fingerprint.toolResultTextLength)
   } finally {

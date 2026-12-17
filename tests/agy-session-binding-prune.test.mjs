@@ -173,7 +173,7 @@ test('Case4 bootstraps when the record carries no prune evidence', async () => {
   // Rebuild the binding in the shape an older build wrote: chain hash, message
   // count and tail anchor, no projection evidence.
   const registry = new SessionRegistry()
-  registry.set(sessionId, written.conversationId, {
+  registry.set(sessionId, written.agySessionId, {
     chainHash: written.chainHash,
     messageCount: written.messageCount,
     tailHashes: written.tailHashes,
@@ -324,4 +324,3 @@ test('Case9 bootstraps when a rewritten non-tool message rides along a prune', a
   assert.equal(captured[1].conversation, undefined, 'a rewritten non-tool message enters the projection')
   assert.match(captured[1].prompt, /first question/, 'the turn replays the full history')
 })
-

@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+// The diagnostic log path is read once at module load, so point it (and the
+// data roots the provider touches) at a disposable directory before the
+// dynamic imports below.
+const ROOT = mkdtempSync(join(tmpdir(), 'acp-session-resume-'))
+process.env.DSH_HOME = join(ROOT, 'dsh-home')
+process.env.AGY_DIAGNOSTIC_LOG_PATH = join(ROOT, 'diagnostic.jsonl')
+process.env.DSH_AGY_SETTINGS_ROOT = join(ROOT, 'agy-settings')
+process.env.DSH_AGY_CONFIG_ROOT = join(ROOT, 'agy-config')
+
+const { LlmError } = await import('@deepseek-ai/dsh-llm')
+const { AgyAdapter } = await import('../lib/provider/agy.js')
+const { FileSessionStore } = await import('../lib/session/file-store.js')
+const { InMemorySessionStore, SessionRegistry } = await import('../lib/session/store.js')
+
+test.after(() => rmSync(ROOT, { recursive: true, force: true }))
+
+const SYSTEM = 'system prompt'
+const SESSION = 'dsh-session-a'
+/** Only the full-history replay carries this assistant message into the prompt. */
+const MARKER = 'MARKER-FIRST-TURN-ANSWER'
+
+const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
+const assistant = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
+
+function adapterWith(registry, acpTurn) {
+  return new AgyAdapter({ sessionMode: 'resume' }, { sessionRegistry: registry, acpTurn })
+}
+
+async function drain(adapter, messages) {
+  for await (const chunk of adapter.stream({
+    provider: 'agy-test',
+    model: 'gemini-test',
+    system: SYSTEM,
+    messages,
+    tools: [],
+    sessionId: SESSION,
+  })) {
+    void chunk
+  }
+}
+
+function diagnosticRows(event) {
+  return readFileSync(process.env.AGY_DIAGNOSTIC_LOG_PATH, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(line => line.length > 0)
+    .map(line => JSON.parse(line))
+    .filter(row => row.event === event)
+}
+
+function answer(request, sessionId, created) {
+  request.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+  return { sessionId, created, stopReason: 'end_turn' }
+}
+
+test('a stored agySessionId is resumed and the next prompt is only the delta', async () => {
+  const store = new InMemorySessionStore()
+  const calls = []
+  const adapter = adapterWith(new SessionRegistry(store), async request => {
+    calls.push({ conversation: request.conversation, prompt: request.prompt })
+    return answer(request, request.conversation ?? 'session-1', request.conversation === undefined)
+  })
+
+  await drain(adapter, [user('first question')])
+  // The ACP id is the only binding written; the retired stream-json field stays empty.
+  assert.equal(store.get(SESSION)?.agySessionId, 'session-1')
+  assert.equal(store.get(SESSION)?.conversationId, undefined)
+
+  await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')])
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].conversation, 'session-1')
+  assert.equal(calls[1].prompt.includes(MARKER), false, 'a resumed turn sends only the delta')
+  assert.match(calls[1].prompt, /follow up/)
+})
+
+test('a failed resume replays the full history against a new session and logs the reason', async () => {
+  const store = new InMemorySessionStore()
+  const calls = []
+  const adapter = adapterWith(new SessionRegistry(store), async request => {
+    calls.push({ conversation: request.conversation, prompt: request.prompt })
+    if (request.conversation !== undefined) throw new LlmError('unknown agy session', 'CONVERSATION_MISMATCH')
+    return answer(request, 'session-2', true)
+  })
+
+  await drain(adapter, [user('first question')])
+  await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')])
+
+  assert.equal(calls.filter(call => call.conversation !== undefined).length, 1)
+  const replay = calls.at(-1)
+  assert.equal(replay.conversation, undefined, 'the retry creates a session instead of resuming a dead one')
+  assert.equal(replay.prompt.includes(MARKER), true, 'the retry replays the whole history')
+  assert.equal(store.get(SESSION)?.agySessionId, 'session-2', 'the new session id becomes the binding')
+  assert.equal(store.get(SESSION)?.conversationId, undefined)
+
+  const rows = diagnosticRows('agy.resume.fallback')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].code, 'CONVERSATION_MISMATCH')
+  assert.equal(rows[0].sessionId, SESSION)
+})
+
+test('a fingerprint mismatch drops the binding before any resume attempt', async () => {
+  const store = new InMemorySessionStore()
+  const calls = []
+  const adapter = adapterWith(new SessionRegistry(store), async request => {
+    calls.push({ conversation: request.conversation, prompt: request.prompt })
+    return answer(request, request.conversation ?? 'session-3', request.conversation === undefined)
+  })
+
+  await drain(adapter, [user('first question'), assistant(MARKER)])
+  assert.equal(store.get(SESSION)?.agySessionId, 'session-3')
+
+  // The host rewrote the history behind this binding: same length, different text.
+  await drain(adapter, [user('edited question'), assistant('edited answer'), user('follow up')])
+  assert.equal(calls.at(-1).conversation, undefined, 'a stale fingerprint never reaches session/resume')
+  assert.equal(calls.at(-1).prompt.includes('edited question'), true)
+})
+
+test('a legacy record with only conversationId bootstraps instead of resuming', async () => {
+  const path = join(ROOT, 'legacy-sessions.json')
+  writeFileSync(path, JSON.stringify({
+    sessions: [{ sessionId: SESSION, conversationId: 'legacy-conv', updatedAt: Date.now() }],
+  }), 'utf8')
+  const registry = new SessionRegistry(new FileSessionStore({ path }))
+  assert.equal(registry.get(SESSION)?.agySessionId, undefined)
+  assert.equal(registry.get(SESSION)?.conversationId, 'legacy-conv')
+
+  const calls = []
+  const adapter = adapterWith(registry, async request => {
+    calls.push({ conversation: request.conversation, prompt: request.prompt })
+    return answer(request, 'session-legacy', true)
+  })
+  await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')])
+
+  assert.equal(calls[0].conversation, undefined, 'the retired field never authorises a resume')
+  assert.equal(calls[0].prompt.includes(MARKER), true)
+  assert.equal(registry.get(SESSION)?.agySessionId, 'session-legacy')
+})
+
+test('a cancelled turn keeps the binding and marks it cancelled', async () => {
+  const store = new InMemorySessionStore()
+  const adapter = adapterWith(new SessionRegistry(store), async request => {
+    if (request.conversation === undefined) {
+      return answer(request, 'session-4', true)
+    }
+    throw new LlmError('AGY request was cancelled', 'ABORTED')
+  })
+
+  await drain(adapter, [user('first question')])
+  await assert.rejects(
+    drain(adapter, [user('first question'), assistant('partial'), user('interrupted')]),
+    error => error.code === 'ABORTED',
+  )
+
+  const record = store.get(SESSION)
+  assert.equal(record?.agySessionId, 'session-4')
+  assert.equal(record?.cancelled, true)
+})
