@@ -65,7 +65,6 @@ import {
 } from '../agy/log.js'
 import { classifyAgyFailure, parseAgyRetryAfterMs, safeAgyFailureMessage } from '../agy/errors.js'
 import { readAgyRuntimeOverrides } from '../agy/overrides.js'
-import type { AgyMcpRegistrationState } from '../mcp/agy-registration.js'
 import { resolveAgyExecutable } from '../agy/process.js'
 import { splitModelEffort } from '../agy/effort.js'
 import { createOutputSanitizer } from './transform/sanitizer.js'
@@ -191,8 +190,6 @@ export interface DshToolBridgeHandle {
   readonly url: string | undefined
   /** Re-read the registration file and repair drift before a spawn. */
   readonly ensureRegistered?: (() => Promise<void>) | undefined
-  /** Verdict from the bridge's last registration check. */
-  readonly registrationState?: (() => AgyMcpRegistrationState) | undefined
   /** Per-turn request counters, read without handing the endpoint to the provider. */
   readonly requestStats?: (() => { readonly count: number; readonly lastAt: number | undefined }) | undefined
 }
@@ -632,7 +629,6 @@ export function bridgeUnreachableRecord(input: {
   readonly requestDelta: number | undefined
   readonly registeredUrl: string | undefined
   readonly lastRequestAt: number | undefined
-  readonly registrationState: AgyMcpRegistrationState | undefined
   readonly at: number
 }): Record<string, unknown> | undefined {
   if (!input.turnSucceeded || !input.useToolBridge || input.toolSchemaCount === 0 || input.requestDelta !== 0) return undefined
@@ -641,7 +637,6 @@ export function bridgeUnreachableRecord(input: {
     at: input.at,
     registeredUrl: input.registeredUrl,
     lastRequestAt: input.lastRequestAt,
-    registrationState: input.registrationState,
   }
 }
 
@@ -1947,7 +1942,6 @@ export class AgyAdapter extends LlmAdapter {
           : stats.count - bridgeRequestCountAtStart,
         registeredUrl: toolBridge.url,
         lastRequestAt: stats?.lastAt,
-        registrationState: toolBridge.registrationState?.(),
         at: Date.now(),
       })
       if (unreachable === undefined) return

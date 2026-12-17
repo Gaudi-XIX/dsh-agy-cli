@@ -73,19 +73,6 @@ export function isOwnedEntry(value: unknown): boolean {
   return headers['x-dsh-owner'] === AGY_OWNER_TAG
 }
 
-/**
- * Verdict on the on-disk entry this plugin used to keep. The disk registration
- * is retired, so nothing produces these verdicts any more; the type remains
- * only because `DshToolBridgeHandle` in `src/provider/agy.ts` still names the
- * optional `registrationState` field. Remove the field and this type together.
- */
-export type AgyMcpRegistrationState =
-  | { kind: 'consistent' }
-  | { kind: 'drift'; currentUrl: string | undefined; expectedUrl: string }
-  | { kind: 'missing' }
-  | { kind: 'foreign'; currentUrl: string | undefined }
-  | { kind: 'unreadable'; error: string }
-
 /** Upper bound on rename retries; the AGY writer only holds the file briefly. */
 export const RENAME_MAX_RETRIES = 12
 

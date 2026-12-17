@@ -210,7 +210,6 @@ test('a spawn failure does not flag the tool bridge as unreachable', async () =>
     active: true,
     setSession() {},
     url: bridgeUrl,
-    registrationState: () => ({ kind: 'consistent' }),
     requestStats: () => ({ count: 0, lastAt: undefined }),
   }
   const adapter = new AgyAdapter({
