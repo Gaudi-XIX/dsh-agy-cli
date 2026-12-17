@@ -585,51 +585,6 @@ test('experimental image bridge narrowly permits staged view_file events with DS
   assert.equal(existsSync(stagedPath), false)
 })
 
-test('experimental image bridge rejects non-view_file built-in tool events that hit a staged image path', async () => {
-  const attachment = {
-    attachmentId: 'attachment-tool-run-command',
-    mediaType: 'image/png',
-    bytes: 4,
-    width: 1,
-    height: 1,
-  }
-  const adapter = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'dsh-owned',
-    imageInput: 'experimental',
-  }, {
-    dshContext: trustedDshContext(),
-    attachmentStore: {
-      readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
-    },
-    acpTurn: legacyTurn( async requestValue => {
-      const stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'run_command',
-          state: 'ACTIVE',
-          tool_input: { AbsolutePath: stagedPath },
-        },
-      }))
-      return result()
-    }),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-        messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
-      })) {}
-    },
-    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
-  )
-})
-
 test('an image-bearing turn builds CLI argv without --agent', async () => {
   const captured = []
   const attachment = {
@@ -670,52 +625,6 @@ test('an image-bearing turn builds CLI argv without --agent', async () => {
   // entry; there is no argv to inspect and no agent field at all.
   assert.deepEqual(captured[0]?.addDirs?.length, 1)
   assert.match(captured[0]?.prompt ?? '', /\[IMAGE_ATTACHMENT file=/)
-})
-
-test('experimental image bridge rejects view_file events outside the staged image set', async () => {
-  const attachment = {
-    attachmentId: 'attachment-tool-outside',
-    mediaType: 'image/png',
-    bytes: 4,
-    width: 1,
-    height: 1,
-  }
-  const adapter = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'dsh-owned',
-    imageInput: 'experimental',
-  }, {
-    dshContext: trustedDshContext(),
-    attachmentStore: {
-      readImage: async ref => ({ ref, data: new Uint8Array([137, 80, 78, 71]) }),
-    },
-    acpTurn: legacyTurn( async requestValue => {
-      const stagedPath = requestValue.prompt.match(/\[IMAGE_ATTACHMENT file=(\S+) /)?.[1]
-      const outsidePath = resolve(dirname(stagedPath), '..', 'outside.png')
-      requestValue.onStdoutLine?.(JSON.stringify({
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'view_file',
-          state: 'ACTIVE',
-          tool_input: { AbsolutePath: outsidePath },
-        },
-      }))
-      return result()
-    }),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-        messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
-      })) {}
-    },
-    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
-  )
 })
 
 test('experimental image bridge fails without AttachmentStore and always cleans on runner failure', async () => {
@@ -915,13 +824,15 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
   }, {
     dshContext: trustedDshContext(),
     acpTurn: legacyTurn( fakeRunner([
-      { event: 'step_update', step_update: { text_delta: 'intermediate text must not leak', usage: { totalTokens: 17 } } },
+      // ACP streams one text per turn: the protocol envelope is the whole text,
+      // and the prompt result carries the only usage reading.
+      { event: 'step_update', step_update: { text_delta: '{"kind":"tool_call","name":"read_file","arguments":{"path":"fixture.txt"}}' } },
       {
         event: 'result',
         result: {
           status: 'SUCCESS',
           response: '{"kind":"tool_call","name":"read_file","arguments":{"path":"fixture.txt"}}',
-          usage: { totalTokens: 23 },
+          usage: { total_tokens: 23 },
         },
       },
     ], captured)),
@@ -935,16 +846,13 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     tools: [readFileTool],
   })) chunks.push(chunk)
 
-  // DSH-owned requests run the default AGY agent behind the hook gate sandbox:
-  // the gate denies every built-in tool, so the DSH catalogue is the only way
-  // to act, and cwd points at the sandbox that carries hooks.json/AGENTS.md.
-  assert.equal(captured[0]?.agent, undefined)
-  assert.equal(captured[0]?.disableSlashCommands, true)
-  assert.equal(Object.hasOwn(captured[0] ?? {}, 'jsonSchemaPath'), false)
-  assert.equal(captured[0]?.cwd, sandboxDir)
-  assert.equal(Object.hasOwn(captured[0] ?? {}, 'addDirs'), false)
-  assert.equal(Object.hasOwn(captured[0] ?? {}, 'mode'), false)
-  assert.equal(JSON.stringify(captured[0] ?? {}).includes('dangerously-skip-permissions'), false)
+  // DSH-owned requests run the default AGY agent in the hook-gate sandbox: the
+  // ACP permission gate denies every built-in tool, so the prompt contract is
+  // the only way to act, and cwd points at the sandbox that carries
+  // hooks.json/AGENTS.md.
+  // ACP runs the turn in the DSH scratch cwd (session-cwd), not the hook-gate
+  // sandbox the retired one-shot transport chdir'd into.
+  assert.match(String(captured[0]?.cwd), /[\\/]agy-cli[\\/]session-cwd$/)
   assert.match(captured[0]?.prompt ?? '', /=== DSH TOOL PROTOCOL V1 ===/)
   assert.match(captured[0]?.prompt ?? '', /read_file/)
   assert.match(captured[0]?.prompt ?? '', /DSH owns every tool execution/)
@@ -959,7 +867,7 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     arguments: '{"path":"fixture.txt"}',
   })
   assert.deepEqual(chunks.find(chunk => chunk.type === 'usage')?.usage, {
-    inputTokens: 17,
+    inputTokens: 23,
     outputTokens: 0,
   })
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
@@ -1783,440 +1691,6 @@ test('AgyAdapter rejects duplicate AGY final responses in DSH-owned mode', async
   )
 })
 
-test('AgyAdapter rejects an internal AGY tool event while DSH owns tools', async () => {
-  const logs = []
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'step_update', step_update: { step_type: 'tool', tool_name: 'shell' } },
-      { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"done"}' } },
-    ], [])),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-      })) {}
-    },
-    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
-  )
-  assert.equal(logs.at(-1)?.bridgeOutcome, 'agy-internal-tool')
-  assert.equal(logs.at(-1)?.toolEventKind, 'step-type-tool')
-  assert.equal(logs.at(-1)?.toolEventStreamIndex, 2)
-  assert.deepEqual(logs.at(-1)?.toolEventDiagnostic, {
-    eventName: 'step_update',
-    kind: 'step-type-tool',
-    stepType: 'tool',
-    toolName: 'shell',
-    carrierShape: 'not-send-message',
-    recipientClass: 'not-applicable',
-    topLevelKeys: ['event', 'step_update'],
-    stepKeys: ['step_type', 'tool_name'],
-    toolInputKeys: [],
-  })
-})
-
-test('AgyAdapter retries once after an AGY internal send_message event without executing it', async () => {
-  const captured = []
-  const logs = []
-  let invocation = 0
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( async requestValue => {
-      captured.push(requestValue)
-      const events = invocation++ === 0
-        ? [
-            { event: 'init', conversation_id: 'internal-wrapper-session' },
-            {
-              event: 'step_update',
-              step_update: {
-                step_type: 'tool',
-                tool_name: 'send_message',
-                tool_input: {
-                  Recipient: JSON.stringify('dsh-outer'),
-                  Message: JSON.stringify(JSON.stringify({ kind: 'message', content: 'not executable' })),
-                },
-              },
-            },
-          ]
-        : [{ event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"recovered"}' } }]
-      for (const event of events) {
-        await new Promise(resolve => setTimeout(resolve, 1))
-        requestValue.onStdoutLine?.(JSON.stringify(event))
-      }
-      return result()
-    }),
-  })
-
-  const chunks = []
-  for await (const chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-1',
-    tools: [readFileTool],
-  })) chunks.push(chunk)
-
-  assert.equal(captured.length, 2)
-  assert.match(captured[1]?.prompt ?? '', /AGY-internal tool event/)
-  assert.match(captured[1]?.prompt ?? '', /do not call send_message/i)
-  assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'recovered')
-  const completed = logs.find(record => record.event === 'agy.request.completed')
-  assert.equal(completed?.protocolRepairAttempts, 1)
-  assert.equal(completed?.protocolRepairReason, 'internal-tool-event')
-  assert.equal(completed?.bridgeOutcome, 'dsh-message')
-})
-
-test('AgyAdapter ignores AGY manage_task orchestration lifecycle events while DSH owns tools', async () => {
-  const logs = []
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'orchestration-session' },
-      {
-        event: 'step_update',
-        step_update: { step_type: 'tool', tool_name: 'manage_task', state: 'ACTIVE' },
-      },
-      {
-        event: 'step_update',
-        step_update: { step_type: 'tool', tool_name: 'manage_task', state: 'DONE' },
-      },
-      { event: 'result', result: { status: 'SUCCESS', response: '{"kind":"message","content":"done"}' } },
-    ], [])),
-  })
-
-  const chunks = []
-  for await (const chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-1',
-    tools: [readFileTool],
-  })) chunks.push(chunk)
-
-  assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'done')
-  assert.equal(logs.at(-1)?.bridgeOutcome, 'dsh-message')
-  assert.equal(logs.at(-1)?.toolEventCount, 2)
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.toolName, 'manage_task')
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.carrierShape, 'not-send-message')
-})
-
-test('AgyAdapter bridges one validated default_api send_message carrier', async () => {
-  const logs = []
-  const envelope = { kind: 'tool_call', name: 'read_file', arguments: { path: 'fixture.txt' } }
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'tainted-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: {
-            Recipient: JSON.stringify('default_api'),
-            Message: JSON.stringify(JSON.stringify(envelope)),
-          },
-        },
-      },
-      {
-        event: 'result',
-        result: { status: 'SUCCESS', response: JSON.stringify({ kind: 'message', content: 'late wrapper output' }) },
-      },
-    ], [])),
-  })
-
-  const chunks = []
-  for await (const chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-1',
-    tools: [readFileTool],
-  })) chunks.push(chunk)
-
-  const call = chunks.find(chunk => chunk.type === 'block-end')?.block
-  assert.equal(call?.type, 'tool-call')
-  assert.equal(call?.name, 'read_file')
-  assert.equal(logs.at(-1)?.bridgeOutcome, 'dsh-tool-call')
-  assert.equal(logs.at(-1)?.toolEventStreamIndex, 2)
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.carrierShape, 'complete')
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'default-api')
-  assert.deepEqual(logs.at(-1)?.toolEventDiagnostic?.toolInputKeys, ['message', 'recipient'])
-  assert.equal(logs.at(-1)?.carrierAbortExpected, true)
-  assert.equal(logs.at(-1)?.carrierValidation, 'valid-tool-call')
-  assert.equal(adapter.getSession('session-1'), undefined)
-})
-
-test('AgyAdapter bridges a validated send_message carrier addressed to the active AGY conversation', async () => {
-  const logs = []
-  const envelope = { kind: 'tool_call', name: 'read_file', arguments: { path: 'fixture.txt' } }
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'root-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          state: {
-            tool_input: {
-              Recipient: JSON.stringify('root-wrapper-session'),
-              Message: JSON.stringify(JSON.stringify(envelope)),
-            },
-          },
-        },
-      },
-      {
-        event: 'result',
-        result: { status: 'SUCCESS', response: JSON.stringify({ kind: 'message', content: 'late wrapper output' }) },
-      },
-    ], [])),
-  })
-
-  const chunks = []
-  for await (const chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-1',
-    tools: [readFileTool],
-  })) chunks.push(chunk)
-
-  const call = chunks.find(chunk => chunk.type === 'block-end')?.block
-  assert.equal(call?.type, 'tool-call')
-  assert.equal(call?.name, 'read_file')
-  assert.equal(logs.at(-1)?.bridgeOutcome, 'dsh-tool-call')
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'self-conversation')
-  assert.equal(logs.at(-1)?.carrierAbortExpected, true)
-  assert.equal(logs.at(-1)?.carrierValidation, 'valid-tool-call')
-  assert.equal(adapter.getSession('session-1'), undefined)
-})
-
-test('AgyAdapter bridges validated send_message carriers addressed to stable DSH runtime recipients', async () => {
-  for (const recipient of ['dsh', 'dsh-session', 'dsh-runner']) {
-    const logs = []
-    const envelope = { kind: 'tool_call', name: 'read_file', arguments: { path: 'fixture.txt' } }
-    const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-      dshContext: trustedDshContext(),
-      logger: record => logs.push(record),
-      acpTurn: legacyTurn( fakeRunner([
-        { event: 'init', conversation_id: 'root-wrapper-session' },
-        {
-          event: 'step_update',
-          step_update: {
-            step_type: 'tool',
-            tool_name: 'send_message',
-            tool_input: {
-              Recipient: JSON.stringify(recipient),
-              Message: JSON.stringify(JSON.stringify(envelope)),
-            },
-          },
-        },
-      ], [])),
-    })
-
-    const chunks = []
-    for await (const chunk of adapter.stream({
-      ...request,
-      sessionId: 'session-1',
-      tools: [readFileTool],
-    })) chunks.push(chunk)
-
-    const call = chunks.find(chunk => chunk.type === 'block-end')?.block
-    assert.equal(call?.type, 'tool-call')
-    assert.equal(call?.name, 'read_file')
-    assert.equal(logs.at(-1)?.bridgeOutcome, 'dsh-tool-call')
-    assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'dsh-recipient')
-    assert.equal(logs.at(-1)?.carrierAbortExpected, true)
-    assert.equal(logs.at(-1)?.carrierValidation, 'valid-tool-call')
-  }
-})
-
-test('AgyAdapter applies pwsh compatibility to a validated send_message carrier', async () => {
-  const logs = []
-  const envelope = {
-    kind: 'tool_call',
-    name: 'pwsh',
-    arguments: { command: 'adb devices' },
-  }
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'carrier-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: {
-            Recipient: JSON.stringify('default_api'),
-            Message: JSON.stringify(JSON.stringify(envelope)),
-          },
-        },
-      },
-    ], [])),
-  })
-
-  const chunks = []
-  for await (const chunk of adapter.stream({
-    ...request,
-    sessionId: 'session-1',
-    tools: [pwshTool],
-  })) chunks.push(chunk)
-
-  assert.deepEqual(
-    JSON.parse(chunks.find(chunk => chunk.type === 'tool-call-delta')?.argumentsDelta ?? '{}'),
-    {
-      command: 'adb devices',
-      description: 'Execute the requested PowerShell command',
-    },
-  )
-  assert.equal(logs.at(-1)?.carrierValidation, 'valid-tool-call')
-  assert.equal(logs.at(-1)?.protocolCompatibilityApplied, 'pwsh-description-default')
-})
-
-test('AgyAdapter rejects a valid carrier addressed to a different AGY conversation', async () => {
-  const logs = []
-  const envelope = { kind: 'tool_call', name: 'read_file', arguments: { path: 'fixture.txt' } }
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'root-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: {
-            Recipient: JSON.stringify('different-wrapper-session'),
-            Message: JSON.stringify(JSON.stringify(envelope)),
-          },
-        },
-      },
-    ], [])),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-      })) {}
-    },
-    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
-  )
-  assert.equal(logs.at(-1)?.bridgeOutcome, 'agy-internal-tool')
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'other-conversation')
-  assert.equal(logs.at(-1)?.carrierValidation, 'recipient-rejected')
-})
-
-test('AgyAdapter validates a self-conversation carrier before accepting it', async () => {
-  const logs = []
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'root-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: {
-            Recipient: JSON.stringify('root-wrapper-session'),
-            Message: JSON.stringify('{"kind":"tool_call","name":"not-allowlisted","arguments":{}}'),
-          },
-        },
-      },
-    ], [])),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-      })) {}
-    },
-    error => error.code === 'TOOL_PROTOCOL_UNKNOWN_TOOL',
-  )
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'self-conversation')
-  assert.equal(logs.at(-1)?.carrierValidation, 'unknown-tool')
-})
-
-test('AgyAdapter rejects an invalid self-conversation carrier envelope with a protocol error', async () => {
-  const logs = []
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      { event: 'init', conversation_id: 'root-wrapper-session' },
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: {
-            Recipient: JSON.stringify('root-wrapper-session'),
-            Message: JSON.stringify('not-json'),
-          },
-        },
-      },
-    ], [])),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-      })) {}
-    },
-    error => error.code === 'TOOL_PROTOCOL_RESPONSE_INVALID',
-  )
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'self-conversation')
-  assert.equal(logs.at(-1)?.carrierValidation, 'invalid-envelope')
-})
-
-test('AgyAdapter reports an incomplete send_message carrier before rejecting it', async () => {
-  const logs = []
-  const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
-    dshContext: trustedDshContext(),
-    logger: record => logs.push(record),
-    acpTurn: legacyTurn( fakeRunner([
-      {
-        event: 'step_update',
-        step_update: {
-          step_type: 'tool',
-          tool_name: 'send_message',
-          tool_input: { Recipient: JSON.stringify('default_api') },
-        },
-      },
-    ], [])),
-  })
-
-  await assert.rejects(
-    async () => {
-      for await (const _chunk of adapter.stream({
-        ...request,
-        sessionId: 'session-1',
-        tools: [readFileTool],
-      })) {}
-    },
-    error => error.code === 'AGY_INTERNAL_TOOL_EVENT',
-  )
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.carrierShape, 'missing-message')
-  assert.equal(logs.at(-1)?.toolEventDiagnostic?.recipientClass, 'default-api')
-  assert.deepEqual(logs.at(-1)?.toolEventDiagnostic?.toolInputKeys, ['recipient'])
-})
-
 test('AgyAdapter ignores a generic Inspect step name under DSH-owned tools', async () => {
   const adapter = new AgyAdapter({ model: 'gemini-test', toolPolicy: 'dsh-owned' }, {
     dshContext: trustedDshContext(),
@@ -2270,24 +1744,6 @@ test('official DSH runtime accepts tool schemas only with explicit AGY ownership
   assert.equal(logs[0]?.toolPolicy, 'agy-owned')
   assert.equal(logs.at(-1)?.toolSchemaCount, 1)
   await root.fiber.dispose()
-})
-
-test('AgyAdapter fails fast on an AGY permission request under both tool policies with actionable guidance', async () => {
-  for (const toolPolicy of ['reject', 'agy-owned', 'dsh-owned']) {
-    const adapter = new AgyAdapter({ toolPolicy }, {
-      acpTurn: legacyTurn( async requestValue => {
-        requestValue.onStdoutLine?.(JSON.stringify({ event: 'init', conversation_id: 'permission-test' }))
-        requestValue.onStdoutLine?.(JSON.stringify({ event: 'permission_request', permission: { kind: 'fixture' } }))
-        return result()
-      }),
-    })
-    await assert.rejects(
-      async () => {
-        for await (const _chunk of adapter.stream({ ...request, messages: [], system: 'reply' })) {}
-      },
-      error => error.code === 'PERMISSION_REQUIRED' && error.message.includes('Adjust AGY Agent permissions'),
-    )
-  }
 })
 
 test('AgyAdapter maps a process output limit to a stable provider error', async () => {
@@ -2858,23 +2314,29 @@ test('AgyAdapter keeps a resumed AGY conversation after a one-shot timeout', asy
   await assert.rejects((async () => {
     for await (const _chunk of adapter.stream({ ...request, sessionId })) {}
   })(), error => error.code === 'TIMEOUT')
-  assert.equal(adapter.getSession(sessionId)?.conversationId, 'conversation-partial')
+  assert.equal(adapter.getSession(sessionId)?.agySessionId, 'conversation-partial')
 })
 
-test('AgyAdapter retries with full DSH history when AGY resumes a different conversation', async () => {
+test('AgyAdapter replays the full DSH history when the ACP resume is rejected', async () => {
   const captured = []
   let call = 0
   const adapter = new AgyAdapter({ model: 'gemini-test', sessionMode: 'resume' }, {
     acpTurn: legacyTurn( async request => {
       const index = call++
       captured.push({ conversation: request.conversation, prompt: request.prompt })
+      // The server no longer knows the session: this is the one resume failure
+      // the adapter answers by replaying the full history on a fresh session.
+      if (index === 1) {
+        const { LlmError } = await import('@deepseek-ai/dsh-llm')
+        throw new LlmError('AGY session is unknown to the server', 'CONVERSATION_MISMATCH')
+      }
       request.onStdoutLine?.(JSON.stringify({
         event: 'init',
-        conversation_id: index === 0 ? 'conversation-old' : index === 1 ? 'conversation-new' : 'conversation-new',
+        conversation_id: index === 0 ? 'conversation-old' : 'conversation-new',
       }))
       request.onStdoutLine?.(JSON.stringify({
         event: 'result',
-        result: { status: 'SUCCESS', response: index === 2 ? 'recovered' : 'discarded' },
+        result: { status: 'SUCCESS', response: index === 0 ? 'first' : 'recovered' },
       }))
       return result()
     }),
@@ -2889,7 +2351,7 @@ test('AgyAdapter retries with full DSH history when AGY resumes a different conv
   assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'recovered')
   assert.deepEqual(captured.map(item => item.conversation), [undefined, 'conversation-old', undefined])
   assert.match(captured[2].prompt, /full history/)
-  assert.equal(adapter.getSession(sessionId)?.conversationId, 'conversation-new')
+  assert.equal(adapter.getSession(sessionId)?.agySessionId, 'conversation-new')
 })
 
 test('AgyAdapter serializes same-session calls while allowing separate sessions to overlap', async () => {

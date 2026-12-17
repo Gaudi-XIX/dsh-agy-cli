@@ -100,29 +100,12 @@ const RESULT = JSON.stringify({ event: 'result', result: { conversation_id: 'con
 test('the adapter hands its turn to the shared gate under the session id', async () => {
   const gate = createToolActivityGate()
   let input
-  const transport = {
-    request: argument => {
-      input = argument
-      // The adapter streams from the event callback, so the text delta has to
-      // arrive there; the resolved result only closes the turn out.
-      argument.onEvent?.(JSON.parse(TEXT))
-      return Promise.resolve({
-        requestId: 'req-1',
-        sessionId: argument.sessionId,
-        events: [JSON.parse(TEXT), JSON.parse(RESULT)],
-        durationMs: 5,
-        firstEventMs: 1,
-      })
-    },
-  }
   const adapter = new AgyAdapter(
     {
       enabled: true,
       provider: 'agy',
       model: 'gemini-3.8-flash',
       toolPolicy: 'dsh-owned',
-      sessionMode: 'resume',
-      transport: 'persistent',
       imageInput: undefined,
       timeoutMs: 0,
       idleTimeoutMs: 0,
@@ -130,8 +113,14 @@ test('the adapter hands its turn to the shared gate under the session id', async
     {
       dshContext: trustedDshContext(),
       resolveToolBridge: () => liveBridge(),
-      persistentTransport: transport,
       toolActivityGate: gate,
+      acpTurn: async request => {
+        input = request
+        // ACP streams from the update callback, so the text delta has to arrive
+        // there; the resolved result only closes the turn out.
+        request.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+        return { sessionId: 'conv-1', created: true, stopReason: 'end_turn' }
+      },
     },
   )
   const chunks = []

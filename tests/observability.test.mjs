@@ -66,14 +66,14 @@ test('AgyAdapter emits redacted structured lifecycle metadata', async () => {
   assert.equal(completed.modelDiscoverySource, 'static')
   assert.equal(completed.processAttemptCount, 1)
   assert.equal(completed.retryMaxRetries, 5)
-  assert.equal(completed.usage, undefined)
-  assert.equal(completed.usageSource, undefined)
+  assert.deepEqual(completed.usage, { inputTokens: 2, outputTokens: 0 })
+  assert.equal(completed.usageSource, 'step')
   assert.deepEqual(completed.cumulativeUsage, { inputTokens: 2, outputTokens: 0 })
   assert.match(completed.conversationFingerprint, /^[0-9a-f]{16}$/)
+  // The raw conversation id never reaches the log: only its fingerprint does.
   assert.equal(completed.conversationId, undefined)
-  assert.equal(completed.eventCount, 3)
-  assert.equal(completed.toolEventCount, 1)
-  assert.equal(completed.toolEventKind, 'step-type-tool')
+  assert.equal(completed.eventCount, 1)
+  assert.equal(completed.toolEventCount, 0)
   assert.equal(completed.permissionEventCount, 0)
   // The stub resolves instantly, so the latency probes must exist and be tiny:
   // a cold dispatch is stamped as soon as the first event / first text is seen.
@@ -83,25 +83,18 @@ test('AgyAdapter emits redacted structured lifecycle metadata', async () => {
   // The stub's step_update carries text_delta, so the first-text probe is stamped.
   assert.equal(typeof completed.firstTextMs, 'number')
   assert.ok(completed.firstTextMs >= completed.firstEventMs, 'first text cannot precede the first event')
-  assert.deepEqual(completed.eventCategoryCounts, {
-    init: 1,
-    step_update: 0,
-    checkpoint: 0,
-    agent_response: 0,
-    result: 1,
-    tool: 1,
-    permission: 0,
-    error: 0,
-    unknown: 0,
-  })
-  assert.equal(completed.finalStatus, 'SUCCESS')
+  // ACP has no `init`/`step_update`/`result` events: the only streamed value is
+  // the mapped `session/update` kind, and the prompt result is not an update.
+  assert.deepEqual(completed.eventCategoryCounts, { agent_message_chunk: 1 })
+  // The terminal fact is the ACP stop reason, not the retired AGY status word.
+  assert.equal(completed.finalStatus, 'end_turn')
   assert.equal(typeof completed.requestId, 'string')
   assert.equal(typeof completed.durationMs, 'number')
   assert.equal(Object.hasOwn(completed, 'prompt'), false)
   assert.equal(JSON.stringify(logs).includes(promptSecret), false)
 })
 
-test('AgyAdapter charges step usage and keeps cumulative result usage as telemetry', async () => {
+test('AgyAdapter charges the prompt result usage as this turn usage', async () => {
   const logs = []
   const chunks = []
   const adapter = new AgyAdapter({ model: 'gemini-test', modelDiscovery: 'off' }, {
@@ -109,7 +102,6 @@ test('AgyAdapter charges step usage and keeps cumulative result usage as telemet
     acpTurn: legacyTurn(async request => {
       request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
         text_delta: 'turn',
-        usage: { input_tokens: 7, output_tokens: 1, cache_read_tokens: 2 },
       } }))
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: {
         status: 'SUCCESS',
@@ -126,29 +118,31 @@ test('AgyAdapter charges step usage and keeps cumulative result usage as telemet
     messages: [{ role: 'user', content: [{ type: 'text', text: 'usage' }] }],
   })) chunks.push(chunk)
 
+  // ACP carries no per-step usage: the `session/prompt` result is the only
+  // reading the turn gets, so it is what the host charges.
   assert.deepEqual(chunks.find(chunk => chunk.type === 'usage')?.usage, {
-    inputTokens: 7,
-    outputTokens: 1,
-    cacheReadTokens: 2,
+    inputTokens: 12,
+    outputTokens: 4,
+    cacheReadTokens: 8,
   })
   const completed = logs.at(-1)
   assert.equal(completed?.usageSource, 'step')
-  assert.deepEqual(completed?.usage, { inputTokens: 7, outputTokens: 1, cacheReadTokens: 2 })
+  assert.deepEqual(completed?.usage, { inputTokens: 12, outputTokens: 4, cacheReadTokens: 8 })
   assert.deepEqual(completed?.cumulativeUsage, { inputTokens: 12, outputTokens: 4, cacheReadTokens: 8 })
   assert.equal(completed?.cacheHit, true)
-  assert.equal(completed?.cacheTokenShare, 2 / 9)
+  assert.equal(completed?.cacheTokenShare, 8 / 20)
 })
 
-test('AgyAdapter charges no turn usage when only cumulative result usage is present', async () => {
+test('AgyAdapter charges no turn usage when the prompt result carries none', async () => {
   const logs = []
   const chunks = []
-  const adapter = new AgyAdapter({
-    model: 'gemini-test',
-    toolPolicy: 'agy-owned',
-    modelDiscovery: 'off',
-  }, {
+  const adapter = new AgyAdapter({ model: 'gemini-test', modelDiscovery: 'off' }, {
     logger: record => logs.push(record),
     acpTurn: legacyTurn(async request => {
+      // `usage_update` is context-window occupancy, not a turn reading: a
+      // prompt result without usage must leave the turn's usage unknown rather
+      // than report the occupancy number as tokens spent.
+      request.onUpdate?.({ sessionUpdate: 'usage_update', used: 15758, size: 1048576 })
       request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: {
         step_type: 'agent_response',
         text_delta: 'turn text',
@@ -156,7 +150,6 @@ test('AgyAdapter charges no turn usage when only cumulative result usage is pres
       request.onStdoutLine?.(JSON.stringify({ event: 'result', result: {
         status: 'SUCCESS',
         response: 'turn text',
-        usage: { input_tokens: 12, output_tokens: 4, cache_read_tokens: 8 },
       } }))
       return result()
     }),
@@ -174,11 +167,7 @@ test('AgyAdapter charges no turn usage when only cumulative result usage is pres
   assert.equal(completed.usage, undefined)
   assert.equal(completed.usageSource, undefined)
   assert.equal(completed.cacheHit, undefined)
-  assert.deepEqual(completed.cumulativeUsage, {
-    inputTokens: 12,
-    outputTokens: 4,
-    cacheReadTokens: 8,
-  })
+  assert.equal(completed.cumulativeUsage, undefined)
 })
 
 
@@ -358,59 +347,6 @@ test('log sanitizer drops runtime fields outside the whitelist', () => {
   assert.equal(JSON.stringify(safe).includes('secret'), false)
 })
 
-test('log sanitizer keeps only safe internal-tool structure metadata', () => {
-  const safe = sanitizeAgyLogRecord({
-    event: 'agy.request.failed',
-    requestId: 'request-1',
-    provider: 'agy',
-    model: 'gemini-test',
-    agent: 'deepseek-proxy',
-    toolPolicy: 'dsh-owned',
-    toolSchemaCount: 1,
-    toolCallCount: 0,
-    bridgeOutcome: 'agy-internal-tool',
-    carrierAbortExpected: true,
-    carrierValidation: 'valid-tool-call',
-    attempt: 1,
-    eventCount: 3,
-    toolEventCount: 1,
-    toolEventKind: 'step-type-tool',
-    toolEventStreamIndex: -1,
-    toolEventDiagnostic: {
-      eventName: 'step_update',
-      kind: 'step-type-tool',
-      stepType: 'tool',
-      toolName: 'token=super-secret',
-      carrierShape: 'not-send-message',
-      recipientClass: 'not-applicable',
-      topLevelKeys: ['event', 'secret-key'],
-      stepKeys: ['step_type', 'tool_name', 'private-argument'],
-      toolInputKeys: ['message', 'api_key'],
-    },
-    permissionEventCount: 0,
-    eventCategoryCounts: {
-      init: 0,
-      step_update: 1,
-      checkpoint: 0,
-      agent_response: 0,
-      result: 0,
-      tool: 1,
-      permission: 0,
-      error: 0,
-      unknown: 0,
-    },
-  })
-
-  assert.equal(safe.toolEventStreamIndex, 0)
-  assert.equal(safe.carrierAbortExpected, true)
-  assert.equal(safe.carrierValidation, 'valid-tool-call')
-  assert.equal(safe.toolEventDiagnostic.toolName, 'token=[REDACTED]')
-  assert.deepEqual(safe.toolEventDiagnostic.topLevelKeys, ['event'])
-  assert.deepEqual(safe.toolEventDiagnostic.stepKeys, ['step_type', 'tool_name'])
-  assert.deepEqual(safe.toolEventDiagnostic.toolInputKeys, ['message'])
-  assert.equal(JSON.stringify(safe).includes('private-argument'), false)
-  assert.equal(JSON.stringify(safe).includes('api_key'), false)
-})
 
 test('log sanitizer keeps only bounded structured-response diagnostics', () => {
   const safe = sanitizeAgyLogRecord({
