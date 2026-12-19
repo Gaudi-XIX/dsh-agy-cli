@@ -95,25 +95,25 @@ Mock 默认关闭，实际 bundle route 为 `agy`；`agy-mock` 仅作为测试�
 
 - 将 `system` 和 text/reasoning message blocks 按固定 role marker 序列化为 `-p` Prompt。
 - 将 `session/update` 映射成 `text-delta` / `reasoning-delta` / `tool-call-delta`（映射表见 `src/acp/updates.ts`），并按 `session/prompt` 结果补齐没有增量的输出。
-- 本轮用量只取 `session/prompt` 结果里的 usage：ACP 没有分次用量，`usage_update` 携带的只是上下文占用（`{used,size}`），不是本轮读数。该 reading 同时写入 `cumulativeUsage` 遥测。没有 usage 时**不发** usage 事件——宿主契约里 usage 是可选项（见上方 `usage?`），缺失＝未知；报 0 会被当成「本轮只花 0」的真实读数。
+- 用量只取 `session/prompt` 结果里的 usage：ACP 没有分次用量，`usage_update` 携带的只是上下文占用（`{used,size}`），不是本轮读数。该结果是否为本轮增量而非会话累计**尚未用两轮真实读数确认**——未确认前按宿主契约如实上报，不用它推断单轮成本；同一份 raw 同时写入 `cumulativeUsage` 遥测。没有 usage 时**不发** usage 事件——宿主契约里 usage 是可选项（见上方 `usage?`），缺失＝未知；报 0 会被当成「本轮只花 0」的真实读数。
 - 将 AGY 非零退出、超时、取消、解析失败和非 `SUCCESS` 状态映射为稳定 `LlmError.code`。
 
 默认 `toolPolicy: reject` 显式拒绝非空 DSH tools、image blocks、temperature、maxTokens、stop 和未支持的采样语义，避免静默丢弃。显式 `toolPolicy: agy-owned` 时只忽略 DSH tool schemas，继续以文本 Prompt 调用 AGY；该模式不生成 DSH tool chunks，AGY 内部工具仍由 AGY 独占。
 
 ## M5 会话与上下文策略
 
-`GenerateOptions.sessionId` 被转换为本地 Session key。`SessionRegistry` 保存 AGY `init.conversation_id`，并对同一 key 加锁：同一个 DSH Session 不会同时启动两个 AGY 请求，不同 Session 不互相阻塞。
+`GenerateOptions.sessionId` 被转换为本地 Session key。`SessionRegistry` 保存 AGY `agySessionId`，并对同一 key 加锁：同一个 DSH Session 不会同时启动两个 AGY 请求，不同 Session 不互相阻塞。
 
 配置：
 
-- `sessionMode: full`（默认）：每轮把 DSH 完整历史发送到新的 AGY CLI 会话。该模式重启安全，且当前实测 quota 成本更低。
-- `sessionMode: resume`：首轮创建并记录 conversation ID，后续调用 `--conversation <id>`，只发送上次 assistant 之后的消息。
+- `sessionMode: full`（默认）：每轮把 DSH 完整历史发送到新的 AGY ACP 会话。该模式重启安全，且当前实测 quota 成本更低。
+- `sessionMode: resume`：首轮 `session/new` 创建并记录 `agySessionId`，后续调用 `session/resume`（不带 `mcpServers`，服务端记住），只发送上次 assistant 之后的消息。
 
-恢复 ID 如果不存在，AGY 会 warning 后创建新 ID。适配器通过 `init.conversation_id` 检测不一致，丢弃该次 resume 输出并用完整 DSH history 重试一次。映射是进程内的；插件重启后不伪造旧 ID，而是使用完整历史创建新会话。
+recovery：resume 失败或指纹不匹配时丢弃绑定，改走 `session/new` + 全量历史重放并改写绑定；`ABORTED`（用户取消）不触发降级。映射随 `SessionRecord` 持久化到本机文件；插件重启后不伪造旧 ID，而是使用完整历史创建新会话。旧的 `--conversation <id>` / `conversation_id` print 模式路径已随 ACP 迁移退役。
 
 ## M6 工具边界
 
-V1 选择 AGY 自治 Agent。默认 `toolPolicy: reject` 时 `GenerateOptions.tools` 非空在启动进程前返回 `UNSUPPORTED_TOOLS`；显式 `toolPolicy: agy-owned` 时忽略这些 schema，但 AGY 自己产生的 `step_type=tool` 事件仍不转换成 DSH `tool-call-delta`。检测到 `permission_request` 或 permission step 时，适配器终止子进程并返回 `PERMISSION_REQUIRED`，避免 headless 调用永久等待。完整矩阵见 `docs/tool-capability-matrix.md`。
+V1 选择 AGY 自治 Agent。默认 `toolPolicy: reject` 时 `GenerateOptions.tools` 非空在启动进程前返回 `UNSUPPORTED_TOOLS`；显式 `toolPolicy: agy-owned` 时忽略这些 schema，但 AGY 自己产生的 `step_type=tool` 事件仍不转换成 DSH `tool-call-delta`。ACP 会话里的 `session/request_permission` 由 `src/acp/permission.ts` 的应答器就地裁决（allow 只覆盖 `call_mcp_tool` 且 `ServerName` 前缀 `dsh`、`read_file` 落在 agy 数据根 `mcp/` 或会话 `additionalDirectories`；其余 fail-closed deny），答完即继续，**不终止子进程**。`PERMISSION_REQUIRED` 仅作为历史错误码保留在映射表，现役路径不再产生它。完整矩阵见 `docs/tool-capability-matrix.md`。
 
 ## M7 配置与可观测性
 
@@ -153,10 +153,12 @@ DSH ToolRuntime + sandbox + approval
 
 验证证据见 [工具能力矩阵](tool-capability-matrix.md)、[0.7.0 迁移说明](migration-0.7.0.md) 和 [0.7.0 release checklist](v0.7.0-release-checklist.md)。
 
-## 0.8.0 Persistent transport（AGY 1.1.15 stream-json）
+## 0.8.0 Persistent transport（历史，已退役）
 
-- 单进程多轮输入：每行 `{"event":"user","message":{"role":"user","content":[{"type":"text","text":...}]}}`，输出 `init/step_update/result`（`conversation_id` 一致，见 `src/agy/persistent-transport.ts`）。
-- `transport: one-shot | persistent` 默认 `one-shot`；`persistent` 时一 Session 一 worker（idle TTL + readyTimeout + before-accept 回退），仍复用 parser/错误分类/usage/tool protocol。
+> 本节描述 AGY 1.1.15 时代的 stream-json 持久通道，已随 ACP 迁移整体退役：`src/agy/persistent-transport.ts`、`src/agy/parser.ts`、`src/agy/stream-protocol.ts`、`src/agy/experimental-transport.ts` 已删除，`agy -p` print 模式与 hook 门禁不再使用。现役传输见 `src/acp/` 与上文 M4；`transport` 配置字段保留仅为遗留兼容，不再切换实现。
+
+- 单进程多轮输入：每行 `{"event":"user","message":{"role":"user","content":[{"type":"text","text":...}]}}`，输出 `init/step_update/result`（`conversation_id` 一致）。
+- 历史配置面：`transport: one-shot | persistent` 默认 `one-shot`；`persistent` 时一 Session 一 worker（idle TTL + readyTimeout + before-accept 回退）。
 - 目的路由：`compaction/sessionTitle` 与无 `sessionId` 请求固定走 `one-shot`；`M4` 实测 warm-turn 79% 改善，token 5.5% 增幅，无串线。
 
 ## 0.9.0 设置面板 + 工作区无感 + 模型平权
