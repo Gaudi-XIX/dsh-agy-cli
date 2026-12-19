@@ -68,7 +68,11 @@ export type AgyClassifiedErrorCode =
 // Billing/account-level failure wording: no amount of waiting helps, the caller
 // must stop and surface it. Kept separate from the drained-bucket pattern below
 // because the two deserve opposite treatment (fail-closed vs bounded retry).
-const ACCOUNT_QUOTA_WORDS = /quota|credit|balance|billing|budget|usage\s+limit|limit\s+(?:exceeded|reached)/i;
+// The quota arm needs a state word next to `quota`: the generic `Resource has
+// been exhausted (e.g. check quota)` notice carries the bare word only as a
+// debugging hint, and treating it as a billing failure is what made a transient
+// 429 terminal (see GENERIC_RESOURCE_EXHAUSTED below).
+const ACCOUNT_QUOTA_WORDS = /quota\b(?:\s+\w+){0,4}\s+(?:exceeded|exhausted|reached)|credit|balance|billing|budget|usage\s+limit|limit\s+(?:exceeded|reached)/i;
 
 // Wording that means "the 5h/weekly bucket is drained" rather than a billing
 // failure. The distinction is load-bearing: a drained bucket is retryable (it
@@ -88,6 +92,16 @@ const ACCOUNT_QUOTA_WORDS = /quota|credit|balance|billing|budget|usage\s+limit|l
 // src/common/types.ts:320).
 const DRAINED_QUOTA_WORDS = /(?:quota|usage|weekly|5[-\s]?hour)[-\s]*(?:limit|limits)\s+(?:reached|exceeded)|limit\s+(?:reached|exceeded)\s+(?:for|on)\s+(?:quota|usage|weekly|5[-\s]?hour)|individual\s+quota|quota\s+(?:reached|exhausted)|out\s+of\s+quota|insufficient\s+quota/i
 const RESETS_IMMEDIATELY = /\breset\s+(?:after|in)\s+0s\b/i
+
+// Generic admission-control notice: AGY emits
+// `RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).`
+// for a transient 429 as well as for a drained bucket. It names no bucket and no
+// reset window, so the `e.g. check quota` tail is advice, not evidence — the
+// terminal decision above needs a concrete phrase. Retryable by design, and
+// checked after the drained branch so an explicit quota phrase still wins.
+// Peer reference: AlaIchhe/dsh-antigravity-acp 7ed72377 splits the same two
+// classes on a live 429 (docs/claims.md #73 there).
+const GENERIC_RESOURCE_EXHAUSTED = /\bresource\s+has\s+been\s+exhausted\b/i
 
 // Longest quota-reset window a bounded retry can plausibly cross. The drained
 // bucket recovers within a handful of attempts over minutes (probe_retry_efficacy.mjs:
@@ -141,9 +155,10 @@ const ACCOUNT_INELIGIBILITY_WORDS = /account\s+ineligible|account\s+is\s+not\s+e
  * a boundary value where 1 in 5 attempts succeeds (probe_retry_efficacy.mjs:
  * 5/5 rounds recovered, 2-3 attempts each), while a 92-96h reset means retrying
  * beyond a few attempts is pure token burn (long windows are terminal — see
- * QUOTA_RESET_RETRY_CEILING_MS). The server-busy/no-capacity 503 notice is
- * classified right after the drained bucket, before the generic 429 check; the
- * drained/429 order above is unchanged.
+ * QUOTA_RESET_RETRY_CEILING_MS). The generic `Resource has been exhausted`
+ * notice and the server-busy/no-capacity 503 notice are classified right after
+ * the drained bucket, before the generic 429 check; the drained/429 order above
+ * is unchanged.
  */
 export function classifyAgyFailure(detail: string, fallback: string): string {
   const value = detail.trim().slice(0, 2_048)
@@ -162,6 +177,9 @@ export function classifyAgyFailure(detail: string, fallback: string): string {
     // A drained-bucket 429 that promises an immediate reset is really a burst limit.
     if (!RESETS_IMMEDIATELY.test(value)) return 'RATE_LIMIT'
   }
+  // Generic resource exhaustion carries no quota phrase and no reset window, so
+  // it is a burst limit: let the bounded retry re-issue the turn.
+  if (GENERIC_RESOURCE_EXHAUSTED.test(value)) return 'RATE_LIMIT'
   // Server-busy / no-capacity 503: transient by nature, so it rides the same
   // bounded retry as a burst rate limit.
   if (MODEL_CAPACITY_WORDS.test(value)) return 'RATE_LIMIT'

@@ -106,6 +106,32 @@ test('classifyAgyFailure separates a drained bucket from a billing failure', () 
   }
 })
 
+test('classifyAgyFailure keeps generic resource exhaustion retryable but explicit quota notices terminal', () => {
+  // `e.g. check quota` is a debugging hint, not evidence of a drained account
+  // quota, and the notice carries no reset window. Reading it as QUOTA makes a
+  // transient burst limit terminal: the bounded retry never re-issues the turn
+  // and the operator is told the account is out of quota. Upstream
+  // AlaIchhe/dsh-antigravity-acp 7ed72377 splits the same two classes on a live
+  // 429 (its docs/claims.md #73); the terminal forms below must keep failing closed.
+  const generic = [
+    'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).',
+    'Resource has been exhausted (e.g. check quota).',
+  ]
+  for (const detail of generic) {
+    assert.equal(classifyAgyFailure(detail, 'AGY_EXIT'), 'RATE_LIMIT', detail)
+  }
+  const explicit = [
+    'quota exceeded',
+    'quota exceeded for this billing period',
+    'Your AI credits balance is too low to continue.',
+    'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h12m27s.',
+    'RESOURCE_EXHAUSTED (code 429): quota exhausted, resets in 5h',
+  ]
+  for (const detail of explicit) {
+    assert.equal(classifyAgyFailure(detail, 'AGY_EXIT'), 'QUOTA', detail)
+  }
+})
+
 test('classifyAgyFailure maps server-busy 503 no-capacity notices to retryable RATE_LIMIT', () => {
   // agy reports capacity pressure with the head "Our servers are experiencing
   // high traffic…" and/or the tail "(UNAVAILABLE (code 503): No capacity
