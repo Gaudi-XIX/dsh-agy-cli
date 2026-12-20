@@ -9,6 +9,7 @@
 - **MCP 挂载改为 in-band `mcpServers`**（`src/mcp/agy-registration.ts`、`src/mcp/agy-legacy-cleanup.ts`、`src/mcp/bridge.ts`）：不再读写 `~/.gemini/config/mcp_config.json`，`session/new` 直接携带 server（名固定 `dsh`）；旧注册表里带 `dsh-agy-cli` 所有权标记的条目由 cleanup 备份后清理，`diff --name-status` 里 `agy-registration.ts` 的写路径随之收缩为只读查询与模板目录解析。对应 `50e65ea`。
 - **contextWindow 改由 provider 模型目录自动取值**（`src/agy/model-windows.ts`、`src/agy/provider-http.ts`、`src/provider/config.ts`、`src/provider/agy.ts`）：从 AGY 的 `fetchAvailableModels` 目录按 base id 读 `maxTokens`（同一模型的各 effort 档取最大并校验一致性，10 分钟 TTL）；目录没列出的 id 不猜窗口。宿主配置不再需要手写 `contextWindow`，避免手写值与服务端漂移（真实 1,048,576 曾被写成 1,000,000）。对应 `d5f7a6b`。
 - **doctor 增加最近 20 条 ACP 权限 deny 自检**（`src/doctor.ts`）：读诊断日志里的 `acp.permission` 记录，0 条时显示 0 条而不是报错；同时移除打印里 persistent 传输的遗留字段。对应 `f882dd2`。
+- **宿主兼容放宽到 DSH 0.3**（`package.json`、`src/dsh/root.ts`、`src/dsh/context.ts`、`src/index.ts`、`client/toolview.ts`）：`engines.dsh` 从 `>=0.2.2-rc.5 <0.3.0-0` 放宽到 `<0.4.0-0`，补 cordis 4.2 根符号与 slot 优先级适配，插件可在 DSH 0.3.0-rc 上加载。对应 `77c7497`。
 
 ### Fixed
 
