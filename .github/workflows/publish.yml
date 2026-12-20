@@ -36,6 +36,8 @@ jobs:
         run: npm ci
 
       - name: Verify package
+        env:
+          DSH_HOME: ${{ runner.temp }}/dsh-home
         run: npm run verify
 
       - name: Publish with npm Trusted Publishing
