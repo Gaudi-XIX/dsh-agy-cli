@@ -27,3 +27,6 @@ pnpm-lock.yaml
 
 # Temporary launcher binaries
 bin/win32-*/agy-launcher.*.*.exe
+
+# 规则层改动的改前备份批次（不入版本控制；还原凭各批 _restore-manifest.txt）
+docs/backup/
