@@ -2,6 +2,8 @@
 
 ## [0.20.0] - 2026-12-20
 
+> 产品对齐（PRODUCT.md 第 1、2、3 条）：传输层换到官方 ACP，账号仍是用户自己的、每轮仍由官方 agy.exe 发出并签名；权限裁决收到单点，仍按用户所在环境的规矩逐次点头；MCP 挂载改走会话内声明，不再改用户本机的 AGY 配置。
+
 ### Changed
 
 - **传输层迁移到 ACP（`agy acp --stdio`）**（`src/acp/`、`src/provider/agy.ts`、`src/mcp/`、`src/session/`）：删除 print／stream-json 双传输与 persistent worker 池、PreToolUse hook 门禁，连同 10 个旧测试档一起退役；每轮改由 ACP 会话驱动（`initialize` + `session/new` 或 `session/resume` + `session/prompt`），续接 id 落 `agySessionId`，resume 失败降级为新建会话并全量重放，取消映射为 `ABORTED` 不触发降级。对应 `c62d681`、`99b12ab`、`4270d3d`。
