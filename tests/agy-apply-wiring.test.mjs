@@ -218,6 +218,30 @@ test('C1 (enabled=false): the six panel routes are still mounted before the gate
   assert.deepEqual(panel, PANEL_ROUTES)
 })
 
+test('model discovery warns once about models with no declared contextWindow', { skip }, async () => {
+  const webServer = fakeWebServer()
+  const { ctx, state } = fakeContext({ webServer })
+  apply(ctx, {
+    ...baseConfig(),
+    enabled: false,
+    modelDiscovery: 'off',
+    models: [
+      { id: 'gemini-3.8-flash' },
+      { id: 'gemini-4-hydrogen', contextWindow: 1_000_000 },
+    ],
+  })
+  const entry = state.discovery.find(item => item.ns === 'dsh-agy-cli')
+  assert.ok(entry)
+  const models = await entry.factory({ provider: 'agy' })
+  assert.deepEqual(models.map(model => model.id), ['gemini-3.8-flash', 'gemini-4-hydrogen'])
+  assert.equal(models[1].contextWindow, 1_000_000)
+  const warnings = () => state.logs.filter(log => log.level === 'warn' && log.args[0] === 'models without contextWindow: %s')
+  assert.equal(warnings().length, 1)
+  assert.equal(warnings()[0].args[1], 'gemini-3.8-flash')
+  await entry.factory({ provider: 'agy' })
+  assert.equal(warnings().length, 1)
+})
+
 test("C2 (agy-mock): registers one MockAdapter for ['agy-mock'] and no effect", { skip }, () => {
   const webServer = fakeWebServer()
   const { ctx, state } = fakeContext({ webServer })

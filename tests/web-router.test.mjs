@@ -136,6 +136,10 @@ test('web router: GET /plugins/agy-cli/status returns valid payload for GUI', as
   assert.equal(resp.json.enabled, true)
   assert.equal(resp.json.permissionMode, 'dsh-owned')
   assert.ok(Array.isArray(resp.json.catalogModels))
+  assert.deepEqual(
+    resp.json.catalog.missingContextWindow,
+    resp.json.catalogModels.filter(model => model.contextWindow === undefined).map(model => model.id),
+  )
   const flash = resp.json.catalogModels.find(model => model.id === 'gemini-3.8-flash')
   assert.ok(Array.isArray(flash?.efforts))
   assert.equal(flash?.defaultEffort, undefined)

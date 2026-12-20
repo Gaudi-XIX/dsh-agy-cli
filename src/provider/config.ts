@@ -461,6 +461,13 @@ export function configuredModels(config: Pick<Config, 'model' | 'models'> = {}):
   return catalog
 }
 
+/** Model ids whose catalog entries declare no context capacity. */
+export function modelsMissingContextWindow(models: readonly ModelConfig[]): string[] {
+  return models
+    .filter(model => model.contextWindow === undefined)
+    .map(model => model.id)
+}
+
 /**
  * Read a boolean config field that may have been projected as a volatile live
  * reference.
@@ -607,4 +614,43 @@ export function resolveModelCatalog(
     if (defaultEffort !== undefined) entry.defaultEffort = defaultEffort
   }
   return { visible }
+}
+
+/**
+ * The provider catalog's window for one model id, or undefined when the
+ * catalog does not carry that model.
+ *
+ * The catalog lists some families under a tiered id (`gemini-3.8-flash-tiered`)
+ * while the host asks for the base id (`gemini-3.8-flash`), so the lookup tries
+ * both names. Every face that asks "does this model have a window?" — the
+ * host's switch check, the adapter's catalog merge and the panel's missing
+ * list — resolves ids here, so they cannot answer that question differently for
+ * the same model.
+ */
+export function providerWindowFor(id: string, windows: ReadonlyMap<string, number>): number | undefined {
+  const { base } = splitModelEffort(id)
+  const key = base.toLowerCase()
+  const exact = windows.get(key)
+  if (exact !== undefined) return exact
+  return windows.get(`${key}-tiered`)
+}
+
+/**
+ * Fill in each model's context window from the provider's own catalog.
+ *
+ * The window is the provider's fact about the model, so the provider's value
+ * wins over a hand-written one in the profile config: a config value that
+ * disagrees with the service is the thing that breaks context compaction
+ * ("no context capacity for <model>"). A model the provider does not serve
+ * under that id keeps whatever the config declared — no value is invented.
+ */
+export function applyProviderContextWindow(
+  entries: readonly ModelCatalogEntry[],
+  windows: ReadonlyMap<string, number>,
+): ModelCatalogEntry[] {
+  return entries.map((entry) => {
+    const window = providerWindowFor(entry.id, windows)
+    if (window === undefined || entry.contextWindow === window) return entry
+    return { ...entry, contextWindow: window }
+  })
 }

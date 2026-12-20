@@ -126,6 +126,7 @@ imageInput: off
 兼容说明：
 
 - 旧 `model: gemini-3.7-flash-high` 仍会解析为 `base gemini-3.7-flash + effort high` 并 `DEPRECATED_MODEL_EFFORT_SUFFIX` warning，建议改为 base + 会话级推理强度选择。
+- `contextWindow` 以服务商目录（`fetchAvailableModels` 的 `maxTokens`）返回的值为准，插件在模型切换/列表时向服务商取，10 分钟内复用同一份结果；配置里 `models[].contextWindow` 只是取不到时的兜底。服务商目录里没有的模型（如 `gemini-3.1-pro`）才用配置值；两边都没有时，模型发现/启动会打 warning，状态接口的 `catalog.missingContextWindow` 与面板「可用模型」列表也会标出来。
 - `workspaceRoot` 在 `dsh-owned` 下已废弃（`.deprecated()`，面板隐藏），自动使用 DSH Session 的项目目录；`agy-owned` 仍兼容但提示迁移。
 - `reasoningEffort` 为请求级字段（`low/medium/high`），不写入 Provider 配置，作为独立 `--effort` 透传给 AGY。
 - DSH Web 可能自动附带 `temperature/stop/maxTokens`；AGY 1.1.17 不支持这些参数，Provider 会忽略它们并使用 AGY 默认采样行为。

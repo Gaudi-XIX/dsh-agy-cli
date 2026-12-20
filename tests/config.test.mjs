@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Config, configuredModels, readConfigValues, readLiveValue, resolveModelCatalog, AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
+import { Config, configuredModels, modelsMissingContextWindow, readConfigValues, readLiveValue, resolveModelCatalog, AGY_RETRYABLE_CODES } from '../lib/provider/config.js'
 import { splitModelEffort } from '../lib/agy/effort.js'
 import {
   Config as ExportedConfig,
@@ -438,4 +438,14 @@ test('resolveModelCatalog derives efforts from suffixes and keeps claude without
   const claude = visible.find(model => model.id === 'claude-sonnet-4-6')
   assert.deepEqual(claude.efforts, [])
   assert.equal(claude.defaultEffort, undefined)
+})
+
+test('modelsMissingContextWindow reports only models without a declared contextWindow', () => {
+  const configured = [
+    { id: 'gemini-3.1-pro', contextWindow: 1_000_000 },
+    { id: 'gemini-4-hydrogen' },
+    { id: 'gemini-3.8-flash' },
+  ]
+  assert.deepEqual(modelsMissingContextWindow(configured), ['gemini-4-hydrogen', 'gemini-3.8-flash'])
+  assert.deepEqual(modelsMissingContextWindow([]), [])
 })

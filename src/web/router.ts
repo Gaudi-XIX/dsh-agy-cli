@@ -1,20 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import http from 'node:http'
-import https from 'node:https'
-import tls from 'node:tls'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config as ConfigType } from '../provider/config.js'
-import { configuredModels, normalizeModelId, readConfigFlag, readLiveValue, resolveModelCatalog } from '../provider/config.js'
+import { configuredModels, modelsMissingContextWindow, normalizeModelId, readConfigFlag, readLiveValue, resolveModelCatalog } from '../provider/config.js'
 import type { AgyModelDiscovery } from '../agy/models.js'
 import { isLoopback, type DshWebServerLike } from '../mcp/endpoint.js'
 import { dshHome } from '../dsh-home.js'
 import { readAgyRuntimeOverrides, saveAgyRuntimeOverrides } from '../agy/overrides.js'
 import { lastKeepaliveOutcome, readKeyringBlob, refreshAgyTokenIfDue } from '../agy/keepalive.js'
 import { resolveAgyExecutable } from '../agy/process.js'
-import { describeQuotaProxy, resolveQuotaProxy, setQuotaProxyWarn, type QuotaProxyResolution } from './quota-proxy.js'
+import { describeQuotaProxy, resolveQuotaProxy, setQuotaProxyWarn, type QuotaProxyResolution } from '../agy/quota-proxy.js'
+import { CLOUD_CODE_API_VERSION, fetchHttpsThroughHttpProxy } from '../agy/provider-http.js'
+import { applyProviderWindows } from '../agy/model-windows.js'
 import {
   classifyQuotaFailure,
   combineQuotaFailures,
@@ -117,21 +116,6 @@ export function cordisPatchPath(): string {
  */
 const QUOTA_ENDPOINT_DAILY = 'https://daily-cloudcode-pa.googleapis.com'
 const QUOTA_ENDPOINT_PROD = 'https://cloudcode-pa.googleapis.com'
-const CLOUD_CODE_API_VERSION = '1.4.2'
-
-/**
- * Identity headers. Google returns *different quota payloads* for the same
- * endpoint depending on which client asks: with the terse UA below, daily's
- * `retrieveUserQuotaSummary` omits the Gemini group entirely and returns only
- * the third-party group; with the full CLI identity it returns both groups
- * (probe_ua_identity.mjs: rf=0.008422057, reset 2026-10-23T22:00:21Z). Sending
- * the terse UA is why the panel once read "Gemini 100%" from a host that had no
- * Gemini numbers to give.
- */
-const AGY_IDENTITY_HEADERS: Record<string, string> = {
-  'User-Agent': `antigravity/cli/${CLOUD_CODE_API_VERSION} (aidev_client; os_type=windows; arch=amd64; auth_method=consumer)`,
-  'X-Goog-Api-Client': 'antigravity/cli/1.4.2 aidev_client windows/amd64 consumer',
-}
 
 /** POST body ceiling for the panel routes; these carry only small JSON settings. */
 const PANEL_MAX_BODY_BYTES = 1024 * 1024
@@ -224,7 +208,8 @@ async function readAccessTokenFromKeyring(options: { force?: boolean | undefined
   return (await readIdentityFromKeyring(options)).accessToken
 }
 
-// Proxy resolution for the quota RPCs lives in ./quota-proxy.ts: `HTTPS_PROXY`
+
+// Proxy resolution for the quota RPCs lives in ../agy/quota-proxy.ts: `HTTPS_PROXY`
 // first, then the per-user WinINET setting on Windows, then a direct connection.
 // It is a module of its own because that tier chain is a policy with its own
 // tests, not part of this file's fetch plumbing.
@@ -239,141 +224,6 @@ function reportAgyBin(agyPath: string | undefined): string {
   if (configured) return configured
   if (memoAgyBin === undefined) memoAgyBin = resolveAgyExecutable()
   return memoAgyBin
-}
-
-function fetchHttpsDirect(targetUrlStr: string, accessToken: string): Promise<any> {
-  return new Promise((resolve, reject) => {
-    try {
-      const targetUrl = new URL(targetUrlStr)
-      const body = JSON.stringify({})
-      const httpsReq = https.request(
-        {
-          host: targetUrl.hostname,
-          path: targetUrl.pathname + targetUrl.search,
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-            ...AGY_IDENTITY_HEADERS,
-            'Content-Length': Buffer.byteLength(body),
-          },
-          timeout: 10000,
-        },
-        (httpsRes) => {
-          const chunks: Buffer[] = []
-          httpsRes.on('data', (d) => chunks.push(d))
-          httpsRes.on('end', () => {
-            try {
-              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-            } catch (e) {
-              // A non-JSON body is still an HTTP status: 407/502 from the proxy or
-              // the upstream lands here, and the classifier needs that number to
-              // tell "credential" from "transport".
-              reject(Object.assign(e instanceof Error ? e : new Error(String(e)), { httpStatus: httpsRes.statusCode }))
-            }
-          })
-        },
-      )
-      httpsReq.on('timeout', () => {
-        httpsReq.destroy(new Error('HTTPS pa.googleapis.com timed out after 10000ms'))
-      })
-      httpsReq.on('error', (err) => reject(err))
-      httpsReq.write(body)
-      httpsReq.end()
-    } catch (e) {
-      reject(e)
-    }
-  })
-}
-
-function fetchHttpsThroughHttpProxy(targetUrlStr: string, accessToken: string, proxyUrl?: string): Promise<any> {
-  const effectiveProxy = proxyUrl
-  if (!effectiveProxy) return fetchHttpsDirect(targetUrlStr, accessToken)
-  return new Promise((resolve, reject) => {
-    try {
-      const targetUrl = new URL(targetUrlStr)
-      const proxy = new URL(effectiveProxy)
-
-      const connectReq = http.request({
-        host: proxy.hostname,
-        port: proxy.port,
-        method: 'CONNECT',
-        path: `${targetUrl.hostname}:443`,
-        timeout: 10000,
-      })
-
-      connectReq.on('timeout', () => {
-        connectReq.destroy(new Error('Proxy CONNECT timed out after 10000ms'))
-      })
-
-      connectReq.on('connect', (res, socket) => {
-        if (res.statusCode !== 200) {
-          socket.destroy()
-          reject(new Error(`Proxy CONNECT failed with status: ${res.statusCode}`))
-          return
-        }
-
-        const tlsSocket = tls.connect(
-          {
-            socket,
-            servername: targetUrl.hostname,
-            // A CONNECT that succeeds says nothing about the tunnel: the TLS
-            // handshake beyond it can stall forever, and this promise used to
-            // have no bound for that stage at all. `timeout` here is what keeps
-            // a half-open proxy tunnel from hanging the whole quota chain.
-            timeout: 10000,
-          },
-          () => {
-            const body = JSON.stringify({})
-            const httpsReq = https.request(
-              {
-                host: targetUrl.hostname,
-                path: targetUrl.pathname + targetUrl.search,
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  'Content-Type': 'application/json',
-                  ...AGY_IDENTITY_HEADERS,
-                  'Content-Length': Buffer.byteLength(body),
-                },
-                createConnection: () => tlsSocket,
-                timeout: 10000,
-              },
-              (httpsRes) => {
-                const chunks: Buffer[] = []
-                httpsRes.on('data', (d) => chunks.push(d))
-                httpsRes.on('end', () => {
-                  try {
-                    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-                    resolve(parsed)
-                  } catch (e) {
-                    reject(Object.assign(e instanceof Error ? e : new Error(String(e)), { httpStatus: httpsRes.statusCode }))
-                  }
-                })
-              },
-            )
-
-            httpsReq.on('timeout', () => {
-              httpsReq.destroy(new Error('HTTPS pa.googleapis.com timed out after 10000ms'))
-            })
-            httpsReq.on('error', (err) => reject(err))
-            httpsReq.write(body)
-            httpsReq.end()
-          },
-        )
-
-        tlsSocket.on('error', (err) => reject(err))
-        tlsSocket.on('timeout', () => {
-          tlsSocket.destroy(new Error('TLS handshake with the quota host timed out after 10000ms'))
-        })
-      })
-
-      connectReq.on('error', (err) => reject(err))
-      connectReq.end()
-    } catch (e) {
-      reject(e)
-    }
-  })
 }
 
 /**
@@ -411,7 +261,7 @@ let lastQuotaErrorDetail: QuotaFailureKind | null = null
 // Where the last fetch got its connection. Reported so a card that fails can say
 // "env proxy" / "Windows system proxy" / "direct" without the user opening a log.
 let lastQuotaProxy: QuotaProxyResolution | undefined
-// Dedupe twin of quota-proxy.ts's `lastProxyLog`: the panel polls, so an
+// Dedupe twin of agy/quota-proxy.ts's `lastProxyLog`: the panel polls, so an
 // unchanged verdict must not write the same failure line on every poll.
 let lastQuotaFailureLog = ''
 // The `ctx.logger('dsh-agy-cli').warn` sink wired in `setupWebRoutes`.
@@ -619,7 +469,7 @@ async function fetchQuotas(force: boolean): Promise<Partial<Record<'google' | 'a
     // round trip whose answer had already arrived, so ask for it only when the
     // summary came back without groups.
     // One verdict per fetch attempt, reused for both RPCs. The 30 s cache inside
-    // quota-proxy.ts keeps the registry read off the poll path.
+    // agy/quota-proxy.ts keeps the registry read off the poll path.
     const proxy = await resolveQuotaProxy()
     lastQuotaProxy = proxy
 
@@ -800,7 +650,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
 
   // The proxy verdict goes to the host log once per distinct combination: a card
   // can say "系统代理" but not "which tier fell through and why", and that is the
-  // line support needs. Dedupe lives in quota-proxy.ts.
+  // line support needs. Dedupe lives in agy/quota-proxy.ts.
   const warnLogger = (ctx as unknown as {
     logger?: (name: string) => { warn?: (message: string) => void } | undefined
   }).logger?.('dsh-agy-cli')
@@ -1044,7 +894,9 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           catalogError = error instanceof Error ? error.message : String(error)
         }
       }
-      const { visible } = resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort)
+      const visible = await applyProviderWindows(
+        resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort).visible,
+      )
 
       const configuredModel = readLiveValue<string>(activeConfig.model)
       const defaultModel = overrides.defaultModel ?? (configuredModel ? normalizeModelId(configuredModel) : 'gemini-3.8-flash')
@@ -1117,6 +969,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           ...(catalogStale ? { stale: true } : {}),
           ...(catalogWarningCode === undefined ? {} : { warningCode: catalogWarningCode }),
           lastError: catalogError,
+          missingContextWindow: modelsMissingContextWindow(visible),
         },
         catalogModels: visible,
         bindings: 1,
@@ -1189,7 +1042,9 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
         }
       }
       const overrides = readAgyRuntimeOverrides() ?? {}
-      const { visible } = resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort)
+      const visible = await applyProviderWindows(
+        resolveModelCatalog(configured, discoveredModels, overrides.defaultEffort).visible,
+      )
       const identity = await readIdentityFromKeyring()
       const accountAlias = identity.email
         ? `${identity.name ? `${identity.name} ` : ''}(${identity.email})`
@@ -1225,6 +1080,7 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
           ...(catalogStale ? { stale: true } : {}),
           ...(catalogWarningCode === undefined ? {} : { warningCode: catalogWarningCode }),
           lastError: catalogError,
+          missingContextWindow: modelsMissingContextWindow(visible),
         },
         catalogModels: visible,
       })

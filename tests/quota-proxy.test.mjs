@@ -1,4 +1,4 @@
-// Covers src/web/quota-proxy.ts: the WinINET parse rules, the env -> system ->
+// Covers src/agy/quota-proxy.ts: the WinINET parse rules, the env -> system ->
 // direct priority chain, the two env seams, the 30 s cache, the one-line log and
 // the credential redaction.
 //
@@ -19,7 +19,7 @@ import {
   resolveQuotaProxy,
   selectQuotaProxy,
   setQuotaProxyWarn,
-} from '../lib/web/quota-proxy.js'
+} from '../lib/agy/quota-proxy.js'
 
 // The default sink would write one console.warn per verdict; tests only assert
 // on the injected spy.

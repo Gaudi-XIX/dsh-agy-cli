@@ -13,7 +13,7 @@ import http from 'node:http'
 import https from 'node:https'
 import tls from 'node:tls'
 import { setupWebRoutes } from '../lib/web/router.js'
-import { resetSystemProxyCache } from '../lib/web/quota-proxy.js'
+import { resetSystemProxyCache } from '../lib/agy/quota-proxy.js'
 
 // Same production seams as tests/quota-panel-daily.test.mjs: the credential comes
 // from DSH_AGY_KEYRING_BLOB, so no keyring is read and no agy.exe is spawned.

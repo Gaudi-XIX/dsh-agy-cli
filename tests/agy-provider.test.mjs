@@ -771,6 +771,38 @@ test('AgyAdapter advertises a deduplicated model catalog and resolves metadata',
   assert.equal(unknown.name, 'gemini-not-in-catalog')
 })
 
+test('AgyAdapter takes the context window from the provider catalog and falls back to config', async () => {
+  const adapter = new AgyAdapter({
+    model: 'gemini-default',
+    modelDiscovery: 'off',
+    models: [
+      { id: 'gemini-configured', contextWindow: 1000000 },
+      { id: 'gemini-unlisted' },
+    ],
+  }, {
+    providerWindows: async () => new Map([['gemini-configured', 1048576]]),
+  })
+
+  const fromProvider = await adapter.resolveModel('agy-test', 'gemini-configured')
+  assert.deepEqual(fromProvider.context, { contextWindow: 1048576 })
+
+  const unlisted = await adapter.resolveModel('agy-test', 'gemini-unlisted')
+  assert.equal(unlisted.context, undefined)
+})
+
+test('AgyAdapter falls back to the configured context window when the provider read fails', async () => {
+  const adapter = new AgyAdapter({
+    model: 'gemini-configured',
+    modelDiscovery: 'off',
+    models: [{ id: 'gemini-configured', contextWindow: 1000000 }],
+  }, {
+    providerWindows: async () => { throw new Error('provider catalog unavailable') },
+  })
+
+  const resolved = await adapter.resolveModel('agy-test', 'gemini-configured')
+  assert.deepEqual(resolved.context, { contextWindow: 1000000 })
+})
+
 test('AgyAdapter merges quota-free AGY model discovery with static metadata', async () => {
   const captured = []
   const adapter = new AgyAdapter({

@@ -89,7 +89,7 @@ interface StatusPayload {
 		code?: string;
 	};
 	catalog?: { source: string; count: number; lastError: string | null; stale?: boolean; warningCode?: string };
-	catalogModels?: ReadonlyArray<{ id: string; name: string; efforts?: readonly string[]; defaultEffort?: string }>;
+	catalogModels?: ReadonlyArray<{ id: string; name: string; contextWindow?: number; efforts?: readonly string[]; defaultEffort?: string }>;
 	bindings?: number;
 	lastRun?: { ok: boolean; code: string; durationMs: number; model: string } | null;
 }
@@ -1329,11 +1329,13 @@ export function apply(ctx: ClientContext): void {
 				: null,
 			...effortIds.map((id) => h('option', { key: id, value: id }, effortLabel(id))),
 		]);
+		const missingContextWindow = catalogModels.filter((m) => m.contextWindow === undefined).map((m) => m.id);
 		const visibilityList = catalogModels.length === 0
 			? h('span', { style: S.muted }, t('models.empty'))
 			: h('div', { className: 'agy-checklist' },
 				catalogModels.map((m) => h('span', { key: m.id, className: 'agy-check-item', title: m.id },
 					h('span', null, m.name),
+					m.contextWindow === undefined ? h('span', { style: { color: 'var(--agy-warn-text)' } }, ' ⚠') : null,
 				)),
 			);
 		const settingsBlock = h('div', { style: { marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--agy-border-divider)' } },
@@ -1353,6 +1355,11 @@ export function apply(ctx: ClientContext): void {
 					title: t('models.hint'),
 				}, t('models.label')),
 				visibilityList,
+				missingContextWindow.length > 0
+					? h('span', {
+						style: { display: 'block', color: 'var(--agy-warn-text)', fontSize: '11.5px', marginTop: '6px' },
+					}, `${t('models.missingContextWindow')}: ${missingContextWindow.join(', ')}`)
+					: null,
 			),
 		);
 

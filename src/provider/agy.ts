@@ -58,6 +58,7 @@ import {
   type AgyModelDiscoveryResult,
 } from '../agy/models.js'
 import { diagnoseAgy, type AgyDiagnosticResult } from '../agy/diagnostics.js'
+import { providerWindowFor } from '../agy/model-windows.js'
 import { AgyConcurrencyLimiter, AgyQueueError } from '../agy/limiter.js'
 import {
   appendAgyDiagnosticRecord,
@@ -78,6 +79,7 @@ import type { DshMcpServerDescriptor } from '../mcp/bridge.js'
 import { createOutputSanitizer } from './transform/sanitizer.js'
 import {
   AGY_RETRYABLE_CODES,
+  applyProviderContextWindow,
   configuredModels,
   readConfigValues,
   DEFAULT_AGENT,
@@ -88,6 +90,7 @@ import {
   type AgyRetryableCode,
   type AgyRetryPolicyConfig,
   type Config,
+  type ModelCatalogEntry,
   type ModelConfig,
   type PurposeRouteConfig,
   type PurposeRoutesConfig,
@@ -177,6 +180,11 @@ export interface AgyAdapterDependencies {
    * nobody feeds, so the budget is simply never paused.
    */
   toolActivityGate?: ToolActivityGate
+  /**
+   * Injectable provider context-window reader; production asks the
+   * Antigravity catalog, tests inject a fixed map.
+   */
+  providerWindows?: () => Promise<ReadonlyMap<string, number>>
 }
 
 /**
@@ -1027,6 +1035,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly emptyResponseSessions = new Map<string, number>()
   private readonly mcpBridgeEnabled: boolean
   private readonly discovery: AgyModelDiscovery | undefined
+  private readonly providerWindows: () => Promise<ReadonlyMap<string, number>>
   private currentModels: readonly ModelConfig[]
   private modelDiscoveryResult: AgyModelDiscoveryResult | undefined
 
@@ -1132,6 +1141,10 @@ export class AgyAdapter extends LlmAdapter {
     this.resolveAttachmentStore = dependencies.resolveAttachmentStore
       ?? (() => dependencies.attachmentStore)
     this.currentModels = resolveModelCatalog(this.models, [], readDefaultEffortOverride()).visible
+    // Composition (src/index.ts) supplies the live provider catalog; a bare
+    // adapter declares no window of its own, so a read failure or a test
+    // construction never triggers a network lookup.
+    this.providerWindows = dependencies.providerWindows ?? (async () => new Map())
     this.discovery = config.modelDiscovery === 'off'
       ? undefined
       : new AgyModelDiscovery({
@@ -1297,14 +1310,14 @@ export class AgyAdapter extends LlmAdapter {
     const inputModalities = this.imageInput === 'experimental'
       ? ['text', 'image'] as const
       : ['text'] as const
-    return Promise.resolve({
+    return this.resolveModelWindow(baseId, configured).then(contextWindow => ({
       provider,
       id: baseId,
       name: configured?.name ?? baseId,
       inputModalities,
-      ...(configured?.contextWindow === undefined
+      ...(contextWindow === undefined
         ? {}
-        : { context: { contextWindow: configured.contextWindow } }),
+        : { context: { contextWindow } }),
       ...(efforts.length === 0
         ? {}
         : {
@@ -1313,7 +1326,34 @@ export class AgyAdapter extends LlmAdapter {
             ...(defaultEffort === undefined ? {} : { defaultEffort: defaultEffort as ReasoningEffortId }),
           },
         }),
-    })
+    }))
+  }
+
+  /**
+   * The window for one model, asked of the provider first.
+   *
+   * The host reads this when the user switches models, and it refuses the
+   * switch outright when no window is declared ("no context capacity for
+   * <model>"). Asking the provider here — instead of reading a hand-written
+   * config value — is what keeps the number true: the provider's catalog
+   * carries the window for the exact model it serves.
+   *
+   * A provider read that fails falls back to the configured value, and then
+   * to nothing: an undeclared window is the host's known state, while a
+   * guessed one would be a wrong fact.
+   */
+  private async resolveModelWindow(
+    baseId: string,
+    configured: ModelConfig | undefined,
+  ): Promise<number | undefined> {
+    try {
+      const windows = await this.providerWindows()
+      const window = providerWindowFor(baseId, windows)
+      if (window !== undefined) return window
+    } catch {
+      // Fall through to the configured value.
+    }
+    return configured?.contextWindow
   }
 
 
@@ -1623,17 +1663,34 @@ export class AgyAdapter extends LlmAdapter {
   }
 
   private async effectiveModels(): Promise<readonly ModelConfig[]> {
-    if (this.discovery === undefined) {
-      const { visible } = resolveModelCatalog(this.models, [], readDefaultEffortOverride())
-      this.currentModels = visible
-      this.modelDiscoveryResult = undefined
-      return this.currentModels
-    }
-    const result = await this.discovery.discover(this.models)
-    const { visible } = resolveModelCatalog(this.models, result.models, readDefaultEffortOverride())
-    this.currentModels = visible
-    this.modelDiscoveryResult = { ...result, models: visible }
+    const discovered = this.discovery === undefined
+      ? undefined
+      : await this.discovery.discover(this.models)
+    const { visible } = resolveModelCatalog(
+      this.models,
+      discovered?.models ?? [],
+      readDefaultEffortOverride(),
+    )
+    this.currentModels = await this.withProviderWindows(visible)
+    this.modelDiscoveryResult = discovered === undefined
+      ? undefined
+      : { ...discovered, models: this.currentModels }
     return this.currentModels
+  }
+
+  /**
+   * The provider's own window wins over a hand-written one. A read failure
+   * leaves the configured values alone: a missing window is the host's
+   * "not declared" state, not a reason to invent a number.
+   */
+  private async withProviderWindows(entries: readonly ModelCatalogEntry[]): Promise<readonly ModelCatalogEntry[]> {
+    try {
+      const windows = await this.providerWindows()
+      if (windows.size === 0) return entries
+      return applyProviderContextWindow(entries, windows)
+    } catch {
+      return entries
+    }
   }
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk, void, void> {

@@ -20,7 +20,7 @@ import type { ModelConfig, ToolPolicy } from './provider/config.js'
 import { MockAdapter } from './provider/mock.js'
 import { AgyModelDiscovery } from './agy/models.js'
 import { appendAgyDiagnosticRecord, AGY_DIAGNOSTIC_LOG_PATH } from './agy/log.js'
-import { configuredModels, readConfigFlag, readConfigValues, resolveModelCatalog } from './provider/config.js'
+import { configuredModels, modelsMissingContextWindow, readConfigFlag, readConfigValues, resolveModelCatalog } from './provider/config.js'
 import { SessionRegistry } from './session/store.js'
 import { FileSessionStore, resolveSessionStorePath } from './session/file-store.js'
 import type { DshContextLookup, DshSessionStoreLike } from './dsh/context.js'
@@ -112,6 +112,7 @@ import {
   type DshWebServerLike,
 } from './mcp/bridge.js'
 import { noteRegistration, setupWebRoutes } from './web/router.js'
+import { applyProviderWindows, providerModelWindows } from './agy/model-windows.js'
 import {
   findMissingAgentTemplates,
   type MissingAgentTemplate,
@@ -196,6 +197,16 @@ function resolveSettingsConfig(ctx: Context, config: ConfigType): ConfigType {
 
 export function apply(ctx: Context, config: ConfigType): void {
   const activeConfig = resolveSettingsConfig(ctx, config)
+  let reportedMissingContextWindow = ''
+  const reportMissingContextWindow = (models: readonly ModelConfig[]): void => {
+    const missing = modelsMissingContextWindow(models)
+    const key = missing.join('\n')
+    if (key === reportedMissingContextWindow) return
+    reportedMissingContextWindow = key
+    if (missing.length > 0 && typeof ctx.logger === 'function') {
+      ctx.logger('dsh-agy-cli').warn('models without contextWindow: %s', missing.join(', '))
+    }
+  }
   const modelDiscovery = activeConfig.modelDiscovery === 'off' ? undefined : new AgyModelDiscovery({
     ...(activeConfig.agyPath?.trim() ? { executable: activeConfig.agyPath.trim() } : {}),
     ...(activeConfig.modelDiscoveryTtlMs === undefined ? {} : { ttlMs: activeConfig.modelDiscoveryTtlMs }),
@@ -248,7 +259,9 @@ export function apply(ctx: Context, config: ConfigType): void {
       if (request.provider !== undefined && request.provider !== 'agy') return []
       const configured = configuredModels(activeConfig)
       const discovered = modelDiscovery === undefined ? [] : (await modelDiscovery.discover(configured)).models
-      const { visible } = resolveModelCatalog(configured, discovered)
+      const { visible: merged } = resolveModelCatalog(configured, discovered)
+      const visible = await applyProviderWindows(merged)
+      reportMissingContextWindow(visible)
       return visible.map(m => ({
         id: m.id,
         ...(m.name === undefined ? {} : { name: m.name }),
@@ -275,7 +288,15 @@ export function apply(ctx: Context, config: ConfigType): void {
   // failure is silent because every read path already degrades (peek miss →
   // bounded discover → 'unavailable' → static catalog).
   if (modelDiscovery !== undefined) {
-    void modelDiscovery.discover(configuredModels(activeConfig)).catch(() => {})
+    const configured = configuredModels(activeConfig)
+    void modelDiscovery.discover(configured).then(async result => {
+      // Report through the same merge as the discovery registration above, not
+      // the raw discovered list: a discovered model the profile config already
+      // spells a window for is only "missing" when the merge is skipped, and
+      // this warm-up used to announce exactly that set as missing.
+      const { visible } = resolveModelCatalog(configured, result.models)
+      reportMissingContextWindow(await applyProviderWindows(visible))
+    }).catch(() => {})
   }
 
   // Settings are resolved before the enabled check, so disabled profiles can
@@ -470,5 +491,6 @@ export function apply(ctx: Context, config: ConfigType): void {
     },
     toolActivityGate,
     dshContext: ctx as unknown as DshContextLookup,
+    providerWindows: async () => (await providerModelWindows()).windows,
   }))
 }

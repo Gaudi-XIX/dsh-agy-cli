@@ -47,6 +47,7 @@ export const zh = {
   'models.default': '默认模型：', 'panel.expand': '展开详情', 'panel.collapse': '收起详情',
   'models.label': '可用模型：', 'models.empty': '模型目录还没有可用模型，发一次对话或点“刷新额度”后再来查看',
   'models.hint': '由 AGY 自动发现，全部可用模型都会列出，此处只作查看。',
+  'models.missingContextWindow': '未声明 contextWindow 的模型',
   'header.refreshQuota': '刷新额度', 'header.refreshing': '刷新中',
   'bundle.connection.title': '连接与开关',
   'bundle.connection.enabled': '启用 AGY',
@@ -140,6 +141,7 @@ export const en: AgyDictionary = {
   'models.default': 'Default model:', 'panel.expand': 'Expand details', 'panel.collapse': 'Collapse details',
   'models.label': 'Available models:', 'models.empty': 'No models in the catalog yet — send a message or click "Refresh quota", then come back to view them',
   'models.hint': 'Discovered by AGY. Every available model is listed here for reference only.',
+  'models.missingContextWindow': 'Models without a declared contextWindow',
   'header.refreshQuota': 'Refresh quota', 'header.refreshing': 'Refreshing...',
   'bundle.connection.title': 'Connection & toggles',
   'bundle.connection.enabled': 'Enable AGY',
@@ -230,6 +232,7 @@ export const ptBR: Partial<AgyDictionary> = {
   'models.default': 'Modelo padrão:', 'panel.expand': 'Expandir detalhes', 'panel.collapse': 'Recolher detalhes',
   'models.label': 'Modelos disponíveis:', 'models.empty': 'Ainda não há modelos no catálogo — envie uma mensagem ou clique em "Atualizar cota" e volte para vê-los',
   'models.hint': 'Descobertos pelo AGY. Todos os modelos disponíveis são listados aqui apenas para consulta.',
+  'models.missingContextWindow': 'Modelos sem contextWindow declarado',
   'header.refreshQuota': 'Atualizar cota', 'header.refreshing': 'Atualizando...',
 }
 
@@ -278,5 +281,6 @@ export const es: Partial<AgyDictionary> = {
   'models.default': 'Modelo predeterminado:', 'panel.expand': 'Expandir detalles', 'panel.collapse': 'Contraer detalles',
   'models.label': 'Modelos disponibles:', 'models.empty': 'Aún no hay modelos en el catálogo: envía un mensaje o haz clic en "Actualizar cuota" y vuelve para verlos',
   'models.hint': 'Detectados por AGY. Todos los modelos disponibles se listan aquí solo para consulta.',
+  'models.missingContextWindow': 'Modelos sin contextWindow declarado',
   'header.refreshQuota': 'Actualizar cuota', 'header.refreshing': 'Actualizando...',
 }
