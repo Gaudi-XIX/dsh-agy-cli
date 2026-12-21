@@ -94,9 +94,7 @@ import {
   type ModelConfig,
   type PurposeRouteConfig,
   type PurposeRoutesConfig,
-  type PersistentFallbackMode,
   type ToolPolicy,
-  type TransportMode,
 } from './config.js'
 import {
   AGY_INTERNAL_TOOL_EVENT_CODE,
@@ -206,8 +204,6 @@ export interface DshToolBridgeHandle {
   readonly url: string | undefined
   /** In-band `mcpServers` descriptor for `session/new`; a resume never resends it. */
   readonly describe?: (() => DshMcpServerDescriptor) | undefined
-  /** Re-read the registration file and repair drift before a spawn. */
-  readonly ensureRegistered?: (() => Promise<void>) | undefined
   /** Per-turn request counters, read without handing the endpoint to the provider. */
   readonly requestStats?: (() => { readonly count: number; readonly lastAt: number | undefined }) | undefined
 }
@@ -229,7 +225,6 @@ interface AgyAgentRuntime {
   workspaceRoot: string | undefined
   addDirs: readonly string[] | undefined
   mode: AgyExecutionMode | undefined
-  disableSlashCommands: boolean | undefined
 }
 
 class AsyncQueue<T> implements AsyncIterable<T>, AsyncIterator<T> {
@@ -342,7 +337,6 @@ function resolveAgyAgentRuntime(config: Config, toolPolicy: ToolPolicy): AgyAgen
     workspaceRoot,
     addDirs: workspaceRoot === undefined ? undefined : [workspaceRoot],
     mode: preset?.mode,
-    disableSlashCommands: dshOwned || preset !== undefined ? true : undefined,
   }
 }
 
@@ -949,21 +943,6 @@ function purposeRouteFor(
  * strict path: losing the start of the user's own message silently is worse than
  * a clean AGY_INPUT_TOO_LARGE.
  */
-/**
- * Per-request argv tail for a persistent worker. `--disable-slash-commands` is
- * fixed in the transport args (it never varies), while `--mode` travels with
- * the route so a worker spawned for a preset keeps its bounded mode. A read-only
- * preset must not emit `--mode` at all: AGY treats it as a global, worker-wide
- * setting and later requests in the same process lose their tool permissions.
- */
-function persistentExtraArgsOf(
-  mode: AgyExecutionMode | undefined,
-  disableSlashCommands: boolean | undefined,
-): readonly string[] {
-  if (disableSlashCommands) return []
-  if (mode === undefined) return []
-  return ['--mode', mode]
-}
 
 function isSideChannelRequest(
   toolProtocol: StructuredToolProtocol | undefined,
@@ -998,7 +977,6 @@ export class AgyAdapter extends LlmAdapter {
   private dshSessionCwd: string | undefined
   private readonly addDirs: readonly string[] | undefined
   private readonly mode: AgyExecutionMode | undefined
-  private readonly disableSlashCommands: boolean | undefined
   private readonly toolPolicy: ToolPolicy
   private readonly dshContext: DshContextLookup | undefined
   private readonly agyPath: string | undefined
@@ -1023,10 +1001,6 @@ export class AgyAdapter extends LlmAdapter {
   private readonly toolProtocolPlainTextFallback: 'off' | 'final-message'
   private readonly retryPolicy: ResolvedRetryPolicy
   private readonly purposeRoutes: PurposeRoutesConfig | undefined
-  private readonly transport: TransportMode
-  private readonly persistentIdleTtlMs: number
-  private readonly persistentReadyTimeoutMs: number
-  private readonly persistentFallback: PersistentFallbackMode
   private readonly imageInput: 'off' | 'experimental'
   private readonly agentCanViewFile: boolean
   private readonly resolveAttachmentStore: () => AgyImageAttachmentStore | undefined
@@ -1056,7 +1030,6 @@ export class AgyAdapter extends LlmAdapter {
     this.workspaceRoot = agentRuntime.workspaceRoot
     this.addDirs = agentRuntime.addDirs
     this.mode = agentRuntime.mode
-    this.disableSlashCommands = agentRuntime.disableSlashCommands
     this.agentCanViewFile = agentRuntime.agentCanViewFile
     // dsh-owned runs the default AGY agent outside any workspace: every turn
     // spawns agy with a scratch directory as cwd (see resolveTurnCwd).
@@ -1132,10 +1105,6 @@ export class AgyAdapter extends LlmAdapter {
     }
     this.toolProtocolPlainTextFallback = plainTextFallback
     this.retryPolicy = resolveAgyRetryPolicy(config.retryPolicy)
-    this.transport = config.transport === 'persistent' ? 'persistent' : 'one-shot'
-    this.persistentIdleTtlMs = config.persistentIdleTtlMs ?? 30_000
-    this.persistentReadyTimeoutMs = config.persistentReadyTimeoutMs ?? 10_000
-    this.persistentFallback = config.persistentFallback === 'never' ? 'never' : 'before-accept'
     this.purposeRoutes = config.purposeRoutes
     this.imageInput = config.imageInput === 'experimental' ? 'experimental' : 'off'
     this.resolveAttachmentStore = dependencies.resolveAttachmentStore
@@ -1706,21 +1675,6 @@ export class AgyAdapter extends LlmAdapter {
       : undefined
     const useToolBridge = toolBridge?.active === true
     if (useToolBridge && sessionKey !== undefined) toolBridge.setSession(sessionKey)
-    if (useToolBridge && toolBridge !== undefined) {
-      // One read per spawn: a registration AGY rewrote between turns is
-      // repaired here, before the process that needs it starts. A failure is a
-      // diagnostic, never a reason to abandon the turn.
-      try {
-        await toolBridge.ensureRegistered?.()
-      } catch (error) {
-        appendAgyDiagnosticRecord({
-          event: 'agy.mcp.registration',
-          at: Date.now(),
-          outcome: 'check-failed',
-          message: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
     const bridgeRequestCountAtStart = useToolBridge ? toolBridge?.requestStats?.()?.count : undefined
     // A tool the host runs for this session produces no AGY output, so the
     // bridge's activity events pause this turn's idle clock while it runs.

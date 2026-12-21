@@ -5,10 +5,10 @@ import type { AcpSessionUpdate } from './session.js'
  * `session/update` → stream chunk, as a pure function.
  *
  * The ACP server is the one side that knows what a turn is doing; this module
- * owns the translation so the provider only collects. Six update kinds carry the
- * turn (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
- * `tool_call_update`, `usage_update`, `session_info_update`); anything else is
- * protocol noise and yields no chunk.
+ * owns the translation so the provider only collects. Four update kinds carry
+ * the turn (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
+ * `tool_call_update`); anything else (`usage_update`, `session_info_update`,
+ * and other protocol noise) yields no chunk.
  *
  * Tool calls are projected, never advertised: a bridged `dsh` call has already
  * been executed by the DSH bridge before the update reaches us
@@ -48,17 +48,10 @@ export interface AcpToolCall {
   readonly revised: number
 }
 
-export interface AcpContextUsage {
-  readonly used: number
-  readonly size: number | undefined
-}
-
 export interface AcpTurnState {
   readonly text: string
   readonly reasoning: string
   readonly toolCalls: readonly AcpToolCall[]
-  readonly contextUsage: AcpContextUsage | undefined
-  readonly sessionTitle: string | undefined
   /** Status updates dropped because a terminal status was already seen. */
   readonly regressions: number
 }
@@ -68,8 +61,6 @@ export function initialTurnState(): AcpTurnState {
     text: '',
     reasoning: '',
     toolCalls: [],
-    contextUsage: undefined,
-    sessionTitle: undefined,
     regressions: 0,
   }
 }
@@ -101,21 +92,6 @@ export function mapUpdate(update: AcpSessionUpdate, state: AcpTurnState): Mapped
     case 'tool_call':
     case 'tool_call_update':
       return mapToolCall(update, state)
-    case 'usage_update': {
-      const used = numberField(update, 'used')
-      if (used === undefined) return noChunks(state)
-      // Context occupancy, not turn usage: the host meters the turn itself and
-      // the authoritative numbers arrive with the prompt result (mapAgyUsage).
-      // A chunk here would land ahead of that final one and every consumer that
-      // reads the first `usage` chunk would report the mid-turn reading.
-      return noChunks({ ...state, contextUsage: { used, size: numberField(update, 'size') } })
-    }
-    case 'session_info_update': {
-      const title = stringField(update, 'title')
-      return title === undefined
-        ? noChunks(state)
-        : { chunks: [], state: { ...state, sessionTitle: title } }
-    }
     default:
       return noChunks(state)
   }

@@ -45,17 +45,13 @@ test('a thought chunk becomes a reasoning delta on its own index', () => {
   assert.equal(state.text, '', 'a thought never lands in the answer')
 })
 
-test('the real captured turn yields its text, its context usage and its title', () => {
+test('the real captured turn yields its text', () => {
   const { chunks, state } = run(REAL_TURN_UPDATES)
   assert.deepEqual(
     chunks,
     [{ type: 'text-delta', index: 0, text: 'pong' }],
     'available_commands_update, usage_update and session_info_update yield no chunk',
   )
-  // Occupancy stays a projection value: the turn's own usage is the prompt
-  // result's, and a chunk here would shadow it for first-usage consumers.
-  assert.deepEqual(state.contextUsage, { used: 11762, size: 1048576 })
-  assert.equal(state.sessionTitle, 'ping')
   assert.equal(state.text, 'pong')
 })
 

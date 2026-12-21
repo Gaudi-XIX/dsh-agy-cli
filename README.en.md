@@ -30,7 +30,7 @@ Three practical problems drove this plugin:
 
 ### Dimension 2 · Route and deliberate trade-offs
 
-A **native local-CLI channel**: every turn is issued and signed by the official `agy.exe`; the plugin only bridges (`src/agy/persistent-transport.ts`, `src/agy/process.ts`). To make the trade-offs explicit, five things are given up on purpose:
+A **native local-CLI channel**: every turn is issued and signed by the official `agy.exe`; the plugin only bridges (`src/acp/`, `src/provider/agy.ts`). To make the trade-offs explicit, five things are given up on purpose:
 
 - Giving up **cloud one-click sign-in and zero-friction setup** → traded for credentials that stay inside Windows Credential Manager and a channel matching the official client.
 - Giving up **turning the web UI into an API or driving it with cookie crawlers** → traded for zero reverse-engineering risk.
@@ -44,12 +44,12 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 
 | # | Boundary | Source implementation |
 |---|---|---|
-| 1 | No web-to-API reverse engineering | Uses AGY 1.5.28 `stream-json` NDJSON (`src/agy/persistent-transport.ts`); no browser traffic or cookie scraping. |
+| 1 | No web-to-API reverse engineering | Talks ACP as shipped by AGY itself (`agy acp --stdio`, JSON-RPC over stdio, `src/acp/`); no browser traffic or cookie scraping. |
 | 2 | Zero binary tampering | Only spawns the official `agy.exe` (launched via `bin/win32-x64/agy-launcher.exe` on Windows to suppress console flashes without altering the target binary). |
 | 3 | Single-account compliance | Uses only the locally signed-in account; no pooling or rotation, one active turn per AGY process. |
 | 4 | Compliant takeover via public parameters | `dsh-owned` disables built-in components via the default agent behind a PreToolUse hook gate sandbox (`src/agy/hook-gate.ts`); the `agents/dsh-agy-mcp-executor.md` template (`excludeDefaultComponents: true`) is kept as a fallback. |
 | 5 | Local credential isolation | Reads `gemini:antigravity` from Windows Credential Manager only for keep-alive and quota checks (`src/agy/keepalive.ts`); never injected into prompts or logs. |
-| 6 | Full telemetry cutoff | Injects all 4 telemetry-disable env vars across `runProcess`, `experimental-transport.ts`, and `persistent-transport.ts`, blocking Clearcut's 5s offline retry storm. |
+| 6 | Full telemetry cutoff | Injects all 4 telemetry-disable env vars on every ACP child spawn, blocking Clearcut's 5s offline retry storm (`src/agy/child-env.ts`). |
 | 7 | Tiered timeout termination (wall clock optional) | A wall-clock `timeoutMs` is off by default and applies only when explicitly set: stdin EOF + terminate signal, 3s grace (`WATCHDOG_GRACEFUL_MS`), then `taskkill /pid <pid> /t /f` (or POSIX process-group `SIGKILL`); with no wall clock the idle budget is the backstop (30 min of silence by default), so no orphan holds a port or file lock (`src/agy/process.ts`). |
 | 8 | History fingerprint chain | In `resume` mode, verifies a DSH history prefix fingerprint before reusing a conversation; edits or compactions rebuild cleanly from full history (`src/provider/agy.ts`). |
 
@@ -69,7 +69,7 @@ Under this route, eight mechanism boundaries are verifiable directly in source:
 1. **Timeout termination (optional wall clock + idle backstop + tree-kill escalation)** (`src/agy/process.ts`): `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin EOF + a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination. The idle clock pauses while the host runs a tool and re-arms on the full budget afterwards.
 2. **Local no-login quota sniffer (`npm run quota`)** (`src/quota/`, `scripts/check-quota.mjs`): Reads ports from local CLI logs and `csrf_token` from the running `language_server` process to query local ConnectRPC quota endpoints.
 3. **Live MCP batch-tool wiring**: `apply_edits` and `read_slices` are wired into `src/mcp/bridge.ts` for real execution, not schema projection alone. Local execution is bounded by the session workspace: a session without a resolvable workspace root fails closed (the call never reaches the batch executor), an escaping target is rejected as a whole, and setting `DSH_AGY_ALLOW_OUTSIDE_CWD=1` explicitly turns that boundary off.
-4. **Telemetry cutoff across all transports**: Both `experimental-transport.ts` and `persistent-transport.ts` inject `DO_NOT_TRACK=1`, `ANTIGRAVITY_DISABLE_TELEMETRY=1`, `GOOGLE_CLOUD_DISABLE_TELEMETRY=1`, and `DISABLE_TELEMETRY=1` alongside `spawnStderrDetail` diagnostics.
+4. **Telemetry cutoff across all ACP spawns**: `src/agy/child-env.ts` injects `DO_NOT_TRACK=1`, `ANTIGRAVITY_DISABLE_TELEMETRY=1`, `GOOGLE_CLOUD_DISABLE_TELEMETRY=1`, and `DISABLE_TELEMETRY=1` on every `agy acp --stdio` spawn, wiping out Clearcut's 5s offline retry storm and attaching `spawnStderrDetail` on launch failures.
 5. **A cost-trimmed tool table, and search before concluding anything is missing**: the projection layer ships only base execution/file/search actions (one `isBaseDshTool` predicate — no product knowledge, no tool-name list), and both `DISCOVER_TOOLS_DESCRIPTOR` and the structured tool-protocol body state as hard rules that this table is intentionally incomplete by design, that a missing capability must first be searched for with `dsh_discover_tools`, and that only an empty search result licenses saying the host lacks it; the `unknown tool` text carries the same pointer.
 6. **One-shot `EMPTY_RESPONSE` recovery hint**: Records sessions that end with `EMPTY_RESPONSE` (5-minute TTL, max 64 entries) and appends a one-shot tail hint on the next request in the same session without invalidating the prompt prefix cache.
 7. **Full skills passthrough**: `ensureAgyGlobalSkills()` (`src/agy/skills-config.ts`) idempotently adds `~/.agents/skills` to `~/.gemini/config/skills.json` while preserving user entries; workspace `.agents/skills` rely on native `cwd` discovery with no allowlist, and non-preset main turns omit `--disable-slash-commands`.
