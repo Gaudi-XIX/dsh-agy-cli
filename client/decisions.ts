@@ -4,6 +4,12 @@
 // "### 💬 请您拍板：", "### 💬 接下来请您指示：", "### 请选择：")
 // and attaches quick-action chip buttons that insert the user's selected choice
 // straight into DSH's chat composer.
+//
+// Detection rules are ported from amlyczz/dsh-agy-link PR #416
+// (src/client/decisions.ts @@ -111 / @@ -334, v0.6.190, 2026-12-21) and
+// adapted to this file's heading-only scan: English bare words are gone,
+// explanatory lead-ins are excluded, and a decision list must be the final
+// block in its section.
 
 const DECISION_CSS = `
 .agy-decision-container {
@@ -127,8 +133,49 @@ export function insertTextIntoChatComposer(text: string): boolean {
   return true;
 }
 
-/** Check if text header suggests an actionable decision or choice prompt */
-const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策)|decision|next\s+step|choose|拍板|选择方案)/i;
+/** Chinese decision prompts and explicit choice offers; kept broad enough for headings. */
+export const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策)|拍板|选择方案)/i;
+
+/**
+ * Paragraph-level decision prompt shapes.
+ * English bare words are intentionally absent: only bounded/contextual forms count.
+ * Source: amlyczz/dsh-agy-link PR #416 (src/client/decisions.ts @@ -111).
+ */
+export const PROMPT_PARA_DECISION_RE = /(?:your\s+decision|decision\s+(?:needed|required)|choose\s+(?:one|an|the|your|from)\b|(?:^|[\n\r])\s*(?:decision|next\s+steps?|choose)\s*(?:[::\-—]|$)|请(?:您)?(?:拍板|指示|决定|选择|决策)|拍板|选择方案)/i;
+
+/**
+ * Explanatory lead-ins that introduce a descriptive list, not a decision prompt.
+ * Source: amlyczz/dsh-agy-link PR #416 (src/client/decisions.ts @@ -111).
+ */
+export const EXPLANATORY_LEAD_IN_RE = /(?:分为|分成|可分为|包含|包括|属于|两类|三类|几类|以下说明|fall\s+into|divided\s+into|categor(?:y|ies)|types?\s+of|consists?\s+of)/i;
+
+/** True only for text that is a decision prompt, never an explanatory lead-in. */
+export function isDecisionPromptPara(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  return PROMPT_PARA_DECISION_RE.test(normalized) && !EXPLANATORY_LEAD_IN_RE.test(normalized);
+}
+
+/** True when this element is a paragraph that itself opens a decision prompt. */
+export function isInterveningPromptPara(el: Element | null): boolean {
+  if (!el || el.tagName !== 'P') return false;
+  return isDecisionPromptPara(el.textContent ?? '');
+}
+
+/**
+ * True when a list is followed by another section marker, which means the list
+ * is explanatory rather than the final decision block.
+ * Source: amlyczz/dsh-agy-link PR #416 (src/client/decisions.ts @@ -334).
+ */
+export function hasSubsequentSection(list: Element): boolean {
+  let sibling = list.nextElementSibling;
+  while (sibling) {
+    const tag = sibling.tagName;
+    if (tag === 'HR' || tag === 'UL' || tag === 'OL' || /^H[1-6]$/.test(tag)) return true;
+    sibling = sibling.nextElementSibling;
+  }
+  return false;
+}
 
 interface ExtractedOption {
   num?: string;
@@ -183,7 +230,7 @@ export function scanAndEnhanceDecisions(): void {
       if (!heading || heading.dataset.agyDecisionAttached === 'true') continue;
 
       const headingText = (heading.textContent ?? '').trim();
-      if (!DECISION_HEADER_REGEX.test(headingText)) continue;
+      if (!isDecisionPromptPara(headingText)) continue;
 
       // Find the list immediately following this heading
       let sibling = heading.nextElementSibling;
@@ -193,11 +240,13 @@ export function scanAndEnhanceDecisions(): void {
           targetList = sibling as HTMLElement;
           break;
         }
-        if (/^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
+        if (sibling.tagName === 'HR' || /^H[1-6]$/.test(sibling.tagName)) break;
+        if (isInterveningPromptPara(sibling)) break;
         sibling = sibling.nextElementSibling;
       }
 
       if (!targetList) continue;
+      if (hasSubsequentSection(targetList)) continue;
 
       const options = extractOptionsFromList(targetList);
       if (options.length === 0) continue;
