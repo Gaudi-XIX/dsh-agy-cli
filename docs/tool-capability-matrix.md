@@ -26,6 +26,10 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 `dsh-owned` 不挂自定义 Agent 模板（AGY ≥ 1.5.17 起 `--agent` 会话按 4 倍配额计费），跑 AGY 默认 Agent（1x 配额）。工具边界改由 ACP 权限应答器单点裁决：AGY 以 `agy acp --stdio` 起会话后，每个需要确认的工具调用都走 `session/request_permission`，`src/acp/permission.ts` 的应答器按白名单回答——`call_mcp_tool` 且 `ServerName` 以 `dsh` 开头时 allow；`read_file` 落在 AGY MCP 缓存目录（`<agy 数据根>/mcp/`）或会话 `additionalDirectories`（图片暂存目录走这里）内时 allow；其余 AGY 内置工具（shell、浏览器、subagent 等）一律 deny，fail-closed，不把决定权交回 AGY 默认放行。adapter 把会话 `cwd` 钉到 `<DSH_HOME>/agy-cli/session-cwd`，该目录刻意不放 `.agents/hooks.json`：PreToolUse hook 门禁与 `AGY_HOOK_GATE_FAILED` 已随旧 print 传输退役，ACP 会话里 hooks 不再承担门禁职责。DSH 工具调用仍全部经 MCP bridge 落到 DSH ToolRuntime——桥以 `session/new` 的 `mcpServers`（server 名固定 `dsh`）in-band 传入，不再写 `~/.gemini/config/mcp_config.json`。
 
+## dsh-owned 内置工具收敛与 DSH 工具一级直挂（`_meta.antigravity`）
+
+`dsh-owned` 每轮（`session/new` 与 `session/resume` 都带，因为 resume 不重发 `mcpServers`）在 ACP 请求上携带 `_meta.antigravity`：`enabledTools: ['read_file','view_file']` 把 AGY 默认 Agent 的内置工具收敛到只剩读文件与读图两族（图片暂存目录经 `view_file` 读取），`eagerMcpServers: ['dsh']` 让 DSH MCP bridge 的工具以 `mcp_dsh_<tool>` 一等名直挂、模型无需先走 `call_mcp_tool` 懒加载。`call_mcp_tool`（`ServerName` 前缀 `dsh`）继续保留为懒加载与 `dsh_discover_tools` 动态挂载新工具的兜底路径；应答器对 `mcp_dsh_*` 一等名与 `view_file` 一并放行到会话 `additionalDirectories`。
+
 ## dsh-owned 会话回查契约（session id 形态规范化）
 
 带工具清单的 `dsh-owned` 请求在启动 AGY 之前必须先把宿主传入的 `sessionId` 解析成 live DSH Session（`src/dsh/context.ts` 的 `resolveDshContext`）：`toolSchemaCount === 0` 的 text-only 请求不回查，直接返回 `text-only`；带工具 schema 的请求一律回查，未命中即整轮失败、AGY 进程不会启动。

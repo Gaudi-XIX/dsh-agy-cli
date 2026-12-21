@@ -32,13 +32,13 @@ function adapterWith(registry, acpTurn) {
   return new AgyAdapter({ sessionMode: 'resume' }, { sessionRegistry: registry, acpTurn })
 }
 
-async function drain(adapter, messages) {
+async function drain(adapter, messages, tools = []) {
   for await (const chunk of adapter.stream({
     provider: 'agy-test',
     model: 'gemini-test',
     system: SYSTEM,
     messages,
-    tools: [],
+    tools,
     sessionId: SESSION,
   })) {
     void chunk
@@ -160,4 +160,78 @@ test('a cancelled turn keeps the binding and marks it cancelled', async () => {
   const record = store.get(SESSION)
   assert.equal(record?.agySessionId, 'session-4')
   assert.equal(record?.cancelled, true)
+})
+
+/** Minimal reflection seam for the dsh-owned context guard (see dsh/context.ts). */
+function trustedDshContext() {
+  const cwd = process.cwd()
+  const sessions = new Map()
+  const sessionFor = id => {
+    if (!sessions.has(id)) sessions.set(id, { id, header: { id, cwd }, events: [] })
+    return sessions.get(id)
+  }
+  const services = {
+    sessions: { get: id => (id === undefined ? undefined : sessionFor(id)) },
+    workspaceRegistry: { resolveByPath: async path => ({ path, sessionIds: [], status: async () => 'ok' }) },
+    sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access', workspaceRoot: cwd }) },
+    permissionPresets: { current: () => 'danger-full-access' },
+    approval: { config: { policy: 'never' }, overrideOf: () => undefined },
+  }
+  return { get: name => services[name], root: undefined }
+}
+
+test('a dsh-owned turn carries _meta.antigravity with no tool bridge', async () => {
+  const captured = []
+  const adapter = new AgyAdapter(
+    { sessionMode: 'resume', toolPolicy: 'dsh-owned', model: 'gemini-test' },
+    {
+      sessionRegistry: new SessionRegistry(new InMemorySessionStore()),
+      acpTurn: async request => {
+        captured.push(request)
+        return answer(request, 'session-meta', true)
+      },
+    },
+  )
+
+  await drain(adapter, [user('first question')])
+
+  assert.deepEqual(captured[0]._meta, {
+    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] },
+  })
+})
+
+test('a dsh-owned turn with a live bridge mounts the dsh server eagerly on new and resume', async () => {
+  const descriptor = { type: 'http', name: 'dsh', url: 'http://127.0.0.1:9/mcp' }
+  const captured = []
+  const adapter = new AgyAdapter(
+    { sessionMode: 'resume', toolPolicy: 'dsh-owned', model: 'gemini-test' },
+    {
+      sessionRegistry: new SessionRegistry(new InMemorySessionStore()),
+      dshContext: trustedDshContext(),
+      resolveToolBridge: () => ({
+        active: true,
+        inactiveReason: undefined,
+        url: descriptor.url,
+        setSession: () => {},
+        describe: () => descriptor,
+        dispose: async () => {},
+      }),
+      acpTurn: async request => {
+        captured.push(request)
+        return answer(request, request.conversation ?? 'session-bridge', request.conversation === undefined)
+      },
+    },
+  )
+  const tools = [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }]
+  const meta = {
+    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: ['dsh'] },
+  }
+
+  await drain(adapter, [user('first question')], tools)
+  assert.deepEqual(captured[0]._meta, meta)
+  assert.equal(Array.isArray(captured[0].mcpServers), true)
+
+  await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')], tools)
+  assert.equal(captured[1].conversation, 'session-bridge', 'the second turn resumes the stored binding')
+  assert.deepEqual(captured[1]._meta, meta, 'resume carries the same whitelist without resending mcpServers')
 })

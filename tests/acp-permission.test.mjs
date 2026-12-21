@@ -136,6 +136,35 @@ test('deny: read_file outside the session additional directories', () => {
   assert.equal(decision.decision, 'deny')
 })
 
+test('allow: a first-class mcp_dsh_<tool> name is a DSH tool', () => {
+  const decision = decideAgyPermission({ toolCall: { name: 'mcp_dsh_shell', kind: 'execute' } })
+  assert.equal(decision.decision, 'allow')
+  assert.equal(decision.tool, 'mcp_dsh_shell')
+})
+
+test('allow: view_file inside a session additional directory', () => {
+  const decision = decideAgyPermission(
+    { toolCall: { name: 'view_file', rawInput: { Path: join(STAGED_DIR, 'shot.png') } } },
+    { dataRoots: [], readableRoots: [STAGED_DIR] },
+  )
+  assert.equal(decision.decision, 'allow')
+  assert.match(decision.reason, /additional directory/)
+})
+
+test('deny: view_file outside every allowed directory', () => {
+  const decision = decideAgyPermission(
+    { toolCall: { name: 'view_file', rawInput: { Path: join(STAGED_DIR, '..', 'secret.png') } } },
+    { dataRoots: [], readableRoots: [STAGED_DIR] },
+  )
+  assert.equal(decision.decision, 'deny')
+})
+
+test('deny: a built-in tool that is not a first-class mcp_dsh_ name', () => {
+  const decision = decideAgyPermission({ toolCall: { name: 'grep_search', kind: 'search', rawInput: {} } })
+  assert.equal(decision.decision, 'deny')
+  assert.match(decision.reason, /built-in tools are disabled/)
+})
+
 test('deny: every built-in tool, and an unnamed tool call', () => {
   const shell = decideAgyPermission({
     toolCall: {

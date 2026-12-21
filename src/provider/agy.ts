@@ -1390,6 +1390,18 @@ export class AgyAdapter extends LlmAdapter {
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
       ...(turnCwd === undefined ? {} : { cwd: turnCwd }),
       ...(mcpServers === undefined ? {} : { mcpServers }),
+      // The dsh-owned default agent keeps only the file readers and, when the
+      // tool bridge is up, mounts the DSH server's tools as first-class tools.
+      ...(this.toolPolicy === 'dsh-owned'
+        ? {
+          _meta: {
+            antigravity: {
+              enabledTools: ['read_file', 'view_file'],
+              eagerMcpServers: useToolBridge ? ['dsh'] : [],
+            },
+          },
+        }
+        : {}),
       ...(() => {
         // The image bridge stages pixels under per-turn and cache directories;
         // the ACP turn must be able to read them, exactly as the retired

@@ -28,6 +28,10 @@ export const AGY_PERMISSION_REQUEST_METHOD = 'session/request_permission'
 export const AGY_CALL_MCP_TOOL = 'call_mcp_tool'
 /** AGY's built-in file reader; also the way it loads MCP tool schemas. */
 export const AGY_READ_FILE_TOOL = 'read_file'
+/** AGY's built-in image viewer; the image bridge reads staged pixels through it. */
+export const AGY_VIEW_FILE_TOOL = 'view_file'
+/** Prefix of a DSH tool that eager MCP registration exposes as a first-class tool. */
+export const DSH_MCP_TOOL_PREFIX = 'mcp_dsh_'
 /** Every DSH MCP server name starts with this; AGY appends a per-session id. */
 export const DSH_MCP_SERVER_PREFIX = 'dsh'
 export const AGY_PERMISSION_ALLOW_OPTION_ID = 'allow'
@@ -151,6 +155,12 @@ export function decideAgyPermission(
   const tool = stringField(toolCall, 'name') ?? ''
   const kind = stringField(toolCall, 'kind')
 
+  // Eager MCP registration exposes each DSH tool as a first-class agent tool
+  // named by the DSH prefix, so it never takes the lazy MCP path below.
+  if (typeof tool === 'string' && tool.startsWith(DSH_MCP_TOOL_PREFIX)) {
+    return { decision: 'allow', tool, kind, reason: 'dsh mcp first-class tool (mcp_dsh_)' }
+  }
+
   if (tool === AGY_CALL_MCP_TOOL) {
     const server = stringField(toolCall?.rawInput, 'ServerName')
     if (server !== undefined && server.startsWith(DSH_MCP_SERVER_PREFIX)) {
@@ -159,11 +169,11 @@ export function decideAgyPermission(
     return { decision: 'deny', tool, kind, reason: `mcp server ${server ?? '(unknown)'} is not a DSH server` }
   }
 
-  if (tool === AGY_READ_FILE_TOOL) {
+  if (tool === AGY_READ_FILE_TOOL || tool === AGY_VIEW_FILE_TOOL) {
     const requested = stringField(toolCall?.rawInput, 'Path')
     const candidates = requested === undefined ? locationPaths(toolCall ?? {}) : [requested, ...locationPaths(toolCall ?? {})]
     if (candidates.length === 0) {
-      return { decision: 'deny', tool, kind, reason: 'read_file without a path' }
+      return { decision: 'deny', tool, kind, reason: `${tool} without a path` }
     }
     if (candidates.every(path => isAgyMcpCachePath(path, options.dataRoots))) {
       return { decision: 'allow', tool, kind, reason: 'agy mcp schema cache' }
@@ -172,7 +182,7 @@ export function decideAgyPermission(
     // advertises through `additionalDirectories`, so the agent's own reader has
     // to reach it; anything else outside both sets stays denied.
     if (candidates.every(path => isInsideDirectories(path, options.readableRoots ?? []))) {
-      return { decision: 'allow', tool, kind, reason: 'session additional directory' }
+      return { decision: 'allow', tool, kind, reason: 'session additional directory for read_file/view_file' }
     }
     return { decision: 'deny', tool, kind, reason: 'read outside the agy mcp schema cache' }
   }

@@ -57,3 +57,35 @@ test('a server that stops answering rejects with TIMEOUT', async () => {
     error => error.code === 'TIMEOUT',
   )
 })
+
+const META = {
+  antigravity: {
+    enabledTools: ['read_file', 'view_file'],
+    eagerMcpServers: ['dsh'],
+  },
+}
+
+test('session/new carries _meta.antigravity to the agent', async () => {
+  const updates = []
+  await turnFor('echo-meta')({
+    prompt: 'hello',
+    mcpServers: [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:9/mcp' }],
+    _meta: META,
+    onUpdate: update => updates.push(update),
+  })
+  assert.deepEqual(JSON.parse(updates[0].content.text), META)
+})
+
+test('session/resume carries _meta.antigravity even though it drops mcpServers', async () => {
+  const updates = []
+  const result = await turnFor('echo-meta')({
+    prompt: 'hello',
+    conversation: 'prior-session',
+    _meta: { antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] } },
+    onUpdate: update => updates.push(update),
+  })
+  assert.equal(result.created, false)
+  assert.deepEqual(JSON.parse(updates[0].content.text), {
+    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] },
+  })
+})

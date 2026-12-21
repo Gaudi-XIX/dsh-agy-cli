@@ -17,6 +17,8 @@ export interface AcpTurnRequest {
   addDirs?: readonly string[] | undefined
   /** In-band MCP servers for `session/new`; a resume never resends them. */
   mcpServers?: readonly unknown[] | undefined
+  /** AGY metadata carried on both `session/new` and `session/resume`. */
+  _meta?: Record<string, unknown> | undefined
   model?: string | undefined
   mode?: string | undefined
   reasoningEffort?: string | undefined
@@ -83,6 +85,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         ? await session.newSession({
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
           mcpServers: request.mcpServers ?? [],
+          ...(request._meta === undefined ? {} : { _meta: request._meta }),
           ...(additionalDirectoriesOf(request).length === 0
             ? {}
             : { additionalDirectories: additionalDirectoriesOf(request) }),
@@ -90,6 +93,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         : await session.resume({
           sessionId: request.conversation as string,
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
+          ...(request._meta === undefined ? {} : { _meta: request._meta }),
         })
       request.onSession?.(resolved.sessionId)
       await applyConfig(session, request)

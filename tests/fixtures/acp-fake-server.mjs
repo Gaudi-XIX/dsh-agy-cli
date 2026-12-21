@@ -31,6 +31,9 @@ const pendingServerRequests = new Map()
 // `echo-mcp` reports what `session/new` received, so a test can prove the MCP
 // catalogue reached the agent on the wire instead of staying in the provider.
 let announcedMcpServers = null
+// `echo-meta` reports the `_meta` the session call carried, for either
+// `session/new` or `session/resume` (whichever created this child).
+let announcedMeta = null
 
 function serverRequest(method, params) {
   const id = 9_000 + nextTurn
@@ -51,7 +54,11 @@ async function runTurn(id, params) {
       sessionUpdate: 'agent_message_chunk',
       content: {
         type: 'text',
-        text: mode === 'echo-mcp' ? JSON.stringify(announcedMcpServers) : 'hello ',
+        text: mode === 'echo-mcp'
+          ? JSON.stringify(announcedMcpServers)
+          : mode === 'echo-meta'
+            ? JSON.stringify(announcedMeta)
+            : 'hello ',
       },
     },
   })
@@ -105,9 +112,11 @@ createInterface({ input: process.stdin }).on('line', line => {
       return
     case 'session/new':
       announcedMcpServers = params?.mcpServers ?? null
+      announcedMeta = params?._meta ?? null
       respond(id, { sessionId: SESSION_ID, modes: {}, configOptions: [] })
       return
     case 'session/resume':
+      announcedMeta = params?._meta ?? null
       respond(id, { sessionId: params?.sessionId ?? SESSION_ID, modes: {}, configOptions: [] })
       return
     case 'session/set_config_option':
