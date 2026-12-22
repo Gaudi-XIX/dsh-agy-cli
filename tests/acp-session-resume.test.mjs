@@ -196,7 +196,7 @@ test('a dsh-owned turn carries _meta.antigravity with no tool bridge', async () 
   await drain(adapter, [user('first question')])
 
   assert.deepEqual(captured[0]._meta, {
-    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] },
+    antigravity: { enabledTools: ['view_file'], eagerMcpServers: [] },
   })
 })
 
@@ -224,7 +224,7 @@ test('a dsh-owned turn with a live bridge mounts the dsh server eagerly on new a
   )
   const tools = [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }]
   const meta = {
-    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: ['dsh'] },
+    antigravity: { enabledTools: ['view_file'], eagerMcpServers: ['dsh'] },
   }
 
   await drain(adapter, [user('first question')], tools)
