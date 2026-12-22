@@ -82,6 +82,7 @@
 14. **MCP 注册根改为 AGY 真实读取的共享配置目录**（`src/mcp/agy-registration.ts`）：`agy mcp list` 只读 `~/.gemini/config/mcp_config.json`、`agy agents` 只扫 `~/.gemini/config/agents`，注册根默认改为该真实路径，agent 模板目录由 `agyConfigRoot()` 派生；`settings.json` 回落到 `agySettingsRoot()`（`~/.gemini/antigravity-cli/settings.json`），不再写进 MCP 配置目录旁边，换机器不再依赖符号链接。
 15. **插件详情页直接改配置**（`client/bundle-config.ts`、`src/provider/config.ts`）：宿主渲染包描述，插件用宿主 configForms 服务注册 `plugins.bundle.config`（key `dsh-agy-cli`）与 `plugins.row.config` 两个槽位，表单经 `settings/describe`／`settings/mutate` 回写 profile 的 `cordis.patch.yml` 并即时生效；只投影标了 `.volatile()` 的字段，控件用宿主原语，深色主题下不会出现白底白字。
 16. **额度面板认「剩余次数」型额度桶**（`src/quota/summary.ts`、`src/web/router.ts`）：AGY 1.5.29 起部分桶只给 `remaining_amount`（整数次数）不给百分比，旧解析会让整行静默消失。现在 `remainingAmount`／`remaining_amount` 两种写法都认，没有百分比时显示「剩余 N」，不编成 0%。
+17. **首轮工具指引先于内置工具**（`src/provider/agy.ts`）：`dsh-owned` + MCP 桥的新会话在第一轮 `session/prompt` 顶部带一段 `DSH TOOL NOTICE`，明确项目文件与命令只用 `mcp_dsh_*`（如 `mcp_dsh_read_slices`、`mcp_dsh_pwsh`），减少模型先试内置 `read_file` 被权限应答器拒绝、白耗一轮的情况；后续轮次只发增量提示，不重复这段指引。
 
 ---
 

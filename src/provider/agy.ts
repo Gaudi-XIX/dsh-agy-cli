@@ -280,8 +280,19 @@ const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_EVENT_LINE_LENGTH = 1_048_576
 const EMPTY_RESPONSE_RETRY_HINT = 'Note: the previous attempt produced no text. The built-in read_file/run_command tools are denied by DSH policy; to read project files or run commands, call the DSH MCP tools (names starting with mcp_dsh_), not the built-in tools. Otherwise reply directly with text now.'
+const DSH_TOOL_NOTICE = '[DSH TOOL NOTICE] This DSH session denies the built-in read_file, view_file and run_command tools for project files and commands. Read project files and run commands only with the DSH MCP tools whose names start with mcp_dsh_ (for example mcp_dsh_read_slices and mcp_dsh_pwsh).'
 const EMPTY_RESPONSE_HINT_TTL_MS = 5 * 60_000
 const EMPTY_RESPONSE_HINT_MAX_SESSIONS = 64
+
+/** Put the DSH tool guidance ahead of the first prompt a fresh AGY session sees. */
+function withDshToolNotice(prompt: string): string {
+  // Stay inside the first serialized section: a separate `=== ... ===` block
+  // would make one user message look like multi-message history to the
+  // prompt-budget compactor, which is allowed to clip only genuine history.
+  const header = /^=== (?:SYSTEM|USER|ASSISTANT|TOOL) ===\n/.exec(prompt)
+  if (header === null) return `${DSH_TOOL_NOTICE}\n\n${prompt}`
+  return `${header[0]}${DSH_TOOL_NOTICE}\n\n${prompt.slice(header[0].length)}`
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -1360,7 +1371,7 @@ export class AgyAdapter extends LlmAdapter {
     const hasConversation = requestedConversationId !== undefined
     const basePrompt = hasConversation
       ? (prepared.turnPrompt ?? serializeAgyTurnPrompt(options, { skipToolResults }))
-      : prepared.fullPrompt
+      : useToolBridge ? withDshToolNotice(prepared.fullPrompt) : prepared.fullPrompt
     const emptyResponseHint = this.takeEmptyResponseHint(sessionKey)
     const prompt = this.preparePrompt(
       emptyResponseHint === undefined ? basePrompt : basePrompt + '\n\n' + emptyResponseHint,

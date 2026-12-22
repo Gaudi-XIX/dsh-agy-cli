@@ -2507,6 +2507,47 @@ test('AgyAdapter counts a bridge turn that reported tool calls but no text as EM
   assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'ok')
 })
 
+test('AgyAdapter puts the DSH tool notice ahead of a fresh dsh-owned bridge prompt', async () => {
+  const captured = []
+  const toolBridge = {
+    active: true,
+    setSession() {},
+    url: 'http://127.0.0.1:51303/api/dsh-agy-cli/mcp/notice',
+    requestStats: () => ({ count: 1, lastAt: Date.now() }),
+  }
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'dsh-owned',
+    sessionMode: 'resume',
+    modelDiscovery: 'off',
+  }, {
+    dshContext: trustedDshContext(),
+    resolveToolBridge: () => toolBridge,
+    acpTurn: legacyTurn( async req => {
+      captured.push(req)
+      req.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
+      return result()
+    }),
+  })
+
+  for await (const _chunk of adapter.stream({ ...request, sessionId: 'session-1', tools: [readFileTool] })) {}
+  const first = captured[0].prompt
+  assert.match(first, /^=== SYSTEM ===\n\[DSH TOOL NOTICE\]/)
+  assert.match(first, /mcp_dsh_read_slices/)
+  assert.ok(first.indexOf('[DSH TOOL NOTICE]') < first.indexOf('system prompt'))
+
+  // The notice belongs to the fresh session: once the AGY conversation is
+  // bound, later turns send only their delta and must not repeat it.
+  const secondMessages = [
+    { role: 'user', content: [{ type: 'text', text: 'reply 123' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 'again' }] },
+  ]
+  for await (const _chunk of adapter.stream({ ...request, sessionId: 'session-1', messages: secondMessages, tools: [readFileTool] })) {}
+  assert.doesNotMatch(captured[1].prompt, /DSH TOOL NOTICE/)
+  assert.match(captured[1].prompt, /again/)
+})
+
 test('AgyAdapter main turn without a preset keeps workspace cwd and sends no slash-command flag', async () => {
   const fs = await import('node:fs')
   const os = await import('node:os')

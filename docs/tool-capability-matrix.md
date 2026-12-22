@@ -30,6 +30,8 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 `dsh-owned` 每轮（`session/new` 与 `session/resume` 都带，且 resume 也重发当前 `mcpServers` 描述符——AGY 1.5.28 接受并重连新 endpoint）在 ACP 请求上携带 `_meta.antigravity`：`enabledTools: ['read_file','view_file']` 把 AGY 默认 Agent 的内置工具收敛到只剩读文件与读图两族（图片暂存目录经 `view_file` 读取），`eagerMcpServers: ['dsh']` 让 DSH MCP bridge 的工具以 `mcp_dsh_<tool>` 一等名直挂、模型无需先走 `call_mcp_tool` 懒加载。`call_mcp_tool`（`ServerName` 前缀 `dsh`）继续保留为懒加载与 `dsh_discover_tools` 动态挂载新工具的兜底路径；应答器对 `mcp_dsh_*` 一等名与 `view_file` 一并放行到会话 `additionalDirectories`。
 
+新建 AGY 会话的第一轮 `session/prompt` 顶部另附 `DSH TOOL NOTICE`（项目文件与命令只用 `mcp_dsh_*`）：实测仅有 MCP server instructions 时模型仍会先试内置 `read_file`，被权限应答器 deny 后整轮取消、白耗一次调用；该指引只在首轮出现，后续增量轮不重复。
+
 ## dsh-owned 会话回查契约（session id 形态规范化）
 
 带工具清单的 `dsh-owned` 请求在启动 AGY 之前必须先把宿主传入的 `sessionId` 解析成 live DSH Session（`src/dsh/context.ts` 的 `resolveDshContext`）：`toolSchemaCount === 0` 的 text-only 请求不回查，直接返回 `text-only`；带工具 schema 的请求一律回查，未命中即整轮失败、AGY 进程不会启动。
