@@ -60,7 +60,7 @@ test('a server that stops answering rejects with TIMEOUT', async () => {
 
 const META = {
   antigravity: {
-    enabledTools: ['view_file'],
+    enabledTools: ['read_file', 'view_file'],
     eagerMcpServers: ['dsh'],
   },
 }
@@ -82,12 +82,12 @@ test('session/resume carries _meta.antigravity to the agent', async () => {
     prompt: 'hello',
     conversation: 'prior-session',
     mcpServers: [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:9/mcp' }],
-    _meta: { antigravity: { enabledTools: ['view_file'], eagerMcpServers: [] } },
+    _meta: { antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] } },
     onUpdate: update => updates.push(update),
   })
   assert.equal(result.created, false)
   assert.deepEqual(JSON.parse(updates[0].content.text), {
-    antigravity: { enabledTools: ['view_file'], eagerMcpServers: [] },
+    antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] },
   })
 })
 

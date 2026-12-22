@@ -28,7 +28,7 @@ Provider 不把 AGY 内部工具重新包装成 DSH `tool-call`，也不让 DSH 
 
 ## dsh-owned 内置工具收敛与 DSH 工具一级直挂（`_meta.antigravity`）
 
-`dsh-owned` 每轮（`session/new` 与 `session/resume` 都带，且 resume 也重发当前 `mcpServers` 描述符——AGY 1.5.28 接受并重连新 endpoint）在 ACP 请求上携带 `_meta.antigravity`：`enabledTools: ['view_file']` 把 AGY 默认 Agent 的内置工具收敛到只剩读图一族（图片暂存目录经 `view_file` 读取；内置 `read_file` 不再暴露，项目文件一律走 DSH MCP 工具），`eagerMcpServers: ['dsh']` 让 DSH MCP bridge 的工具以 `mcp_dsh_<tool>` 一等名直挂、模型无需先走 `call_mcp_tool` 懒加载。`call_mcp_tool`（`ServerName` 前缀 `dsh`）继续保留为懒加载与 `dsh_discover_tools` 动态挂载新工具的兜底路径；应答器对 `mcp_dsh_*` 一等名与 `view_file` 一并放行到会话 `additionalDirectories`。
+`dsh-owned` 每轮（`session/new` 与 `session/resume` 都带，且 resume 也重发当前 `mcpServers` 描述符——AGY 1.5.28 接受并重连新 endpoint）在 ACP 请求上携带 `_meta.antigravity`：`enabledTools: ['read_file','view_file']` 把 AGY 默认 Agent 的内置工具收敛到只剩读文件与读图两族（图片暂存目录经 `view_file` 读取），`eagerMcpServers: ['dsh']` 让 DSH MCP bridge 的工具以 `mcp_dsh_<tool>` 一等名直挂、模型无需先走 `call_mcp_tool` 懒加载。`call_mcp_tool`（`ServerName` 前缀 `dsh`）继续保留为懒加载与 `dsh_discover_tools` 动态挂载新工具的兜底路径；应答器对 `mcp_dsh_*` 一等名与 `view_file` 一并放行到会话 `additionalDirectories`。
 
 ## dsh-owned 会话回查契约（session id 形态规范化）
 

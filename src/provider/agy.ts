@@ -1401,7 +1401,7 @@ export class AgyAdapter extends LlmAdapter {
         ? {
           _meta: {
             antigravity: {
-              enabledTools: ['view_file'],
+              enabledTools: ['read_file', 'view_file'],
               eagerMcpServers: useToolBridge ? ['dsh'] : [],
             },
           },
