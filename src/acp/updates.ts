@@ -342,9 +342,3 @@ function stringField(record: unknown, key: string): string | undefined {
   const value = record[key]
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
-
-function numberField(record: unknown, key: string): number | undefined {
-  if (!isRecord(record)) return undefined
-  const value = record[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
