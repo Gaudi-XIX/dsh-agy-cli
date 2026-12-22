@@ -46,6 +46,7 @@
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { buildAgyArgs, resolveAgyExecutable, runProcess, type ProcessResult } from './process.js'
+import { prepareZeroMcpProbeEnv } from './probe-home.js'
 
 /** Windows Credential Manager target AGY stores its OAuth blob under. */
 export const AGY_KEYRING_TARGET = 'gemini:antigravity'
@@ -495,6 +496,9 @@ export async function startAgyKeepaliveRun(input: KeepaliveRunInput): Promise<Ke
       windowsNoConsole: true,
       ...(home === undefined ? {} : { cwd: home }),
       timeoutMs: input.timeoutMs ?? 45_000,
+      // Probe-only wake-up: run against a zero-MCP probe home so the keepalive
+      // turn does not fork every user-configured MCP server and hook.
+      env: prepareZeroMcpProbeEnv(),
     })
     const code = typeof result?.exitCode === 'number' ? result.exitCode : 0
     if (code !== 0) {

@@ -1,4 +1,5 @@
 import { resolveAgyExecutable, runProcess, type ProcessRequest, type ProcessResult } from './process.js'
+import { prepareZeroMcpProbeEnv } from './probe-home.js'
 import type { ModelConfig } from '../provider/config.js'
 import { splitModelEffort } from './effort.js'
 import {
@@ -324,6 +325,9 @@ export class AgyModelDiscovery {
         maxStdoutBytes: this.maxOutputBytes,
         maxStderrBytes: this.maxOutputBytes,
         windowsNoConsole: true,
+        // Probe-only spawn: run against a zero-MCP probe home so `agy models`
+        // does not fork every user-configured MCP server and hook.
+        env: prepareZeroMcpProbeEnv(),
       }
       const result = await this.runCommand(request)
       if (!isSuccessful(result)) {
