@@ -76,11 +76,12 @@ test('session/new carries _meta.antigravity to the agent', async () => {
   assert.deepEqual(JSON.parse(updates[0].content.text), META)
 })
 
-test('session/resume carries _meta.antigravity even though it drops mcpServers', async () => {
+test('session/resume carries _meta.antigravity to the agent', async () => {
   const updates = []
   const result = await turnFor('echo-meta')({
     prompt: 'hello',
     conversation: 'prior-session',
+    mcpServers: [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:9/mcp' }],
     _meta: { antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] } },
     onUpdate: update => updates.push(update),
   })
@@ -88,4 +89,26 @@ test('session/resume carries _meta.antigravity even though it drops mcpServers',
   assert.deepEqual(JSON.parse(updates[0].content.text), {
     antigravity: { enabledTools: ['read_file', 'view_file'], eagerMcpServers: [] },
   })
+})
+
+test('session/resume resends the live mcpServers descriptor on the wire', async () => {
+  const updates = []
+  const descriptor = {
+    type: 'http',
+    name: 'dsh',
+    url: 'http://127.0.0.1:9/mcp',
+    headers: [{ name: 'Authorization', value: 'Bearer probe-token' }],
+  }
+  const result = await turnFor('echo-mcp')({
+    prompt: 'hello',
+    conversation: 'prior-session',
+    mcpServers: [descriptor],
+    onUpdate: update => updates.push(update),
+  })
+  assert.equal(result.created, false)
+  assert.deepEqual(
+    JSON.parse(updates[0].content.text),
+    [descriptor],
+    'a resumed conversation must reconnect the current bridge, not a dead URL from an earlier process',
+  )
 })

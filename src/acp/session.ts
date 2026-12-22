@@ -140,12 +140,16 @@ export class AcpSession {
 
   async resume(options: AcpSessionResumeOptions): Promise<AcpNewSessionResult> {
     await this.initialize()
-    // A resume deliberately carries no mcpServers: the server remembers the set
-    // it connected on `session/new`, and resending a descriptor whose port has
-    // since moved would re-register a dead endpoint (design §D4).
-    const { mcpServers: _remembered, ...inherited } = sessionParams(options)
+    // A resume must resend the live mcpServers descriptor. Every turn runs in a
+    // fresh `agy acp --stdio` child, and a conversation created in an earlier
+    // process does not carry its server set forward: AGY 1.5.28 accepts
+    // `mcpServers` on `session/resume` and reconnects the new endpoint (probe:
+    // the new URL received server/discover + initialize + tools/list, the old
+    // URL zero requests). Omitting it left the resumed session with no bridge,
+    // so AGY fell back to its built-in tools and `src/acp/permission.ts` denied
+    // them fail-closed after a host restart moved the loopback port.
     const result = await this.client.request<AcpNewSessionResult>('session/resume', {
-      ...inherited,
+      ...sessionParams(options),
       sessionId: options.sessionId,
     })
     this.createOptions = options

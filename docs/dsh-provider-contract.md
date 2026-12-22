@@ -107,7 +107,7 @@ Mock 默认关闭，实际 bundle route 为 `agy`；`agy-mock` 仅作为测试�
 配置：
 
 - `sessionMode: full`（默认）：每轮把 DSH 完整历史发送到新的 AGY ACP 会话。该模式重启安全，且当前实测 quota 成本更低。
-- `sessionMode: resume`：首轮 `session/new` 创建并记录 `agySessionId`，后续调用 `session/resume`（不带 `mcpServers`，服务端记住），只发送上次 assistant 之后的消息。
+- `sessionMode: resume`：首轮 `session/new` 创建并记录 `agySessionId`，后续调用 `session/resume`（重发当前 `mcpServers` 描述符，AGY 1.5.28 实测接受并重连新 endpoint；更早版本未验证，硬失败按下述 recovery 降级到 `session/new`），只发送上次 assistant 之后的消息。
 
 recovery：resume 失败或指纹不匹配时丢弃绑定，改走 `session/new` + 全量历史重放并改写绑定；`ABORTED`（用户取消）不触发降级。映射随 `SessionRecord` 持久化到本机文件；插件重启后不伪造旧 ID，而是使用完整历史创建新会话。旧的 `--conversation <id>` / `conversation_id` print 模式路径已随 ACP 迁移退役。
 

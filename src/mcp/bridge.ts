@@ -143,12 +143,16 @@ export interface DshMcpBridgeOptions {
 }
 
 /**
- * The in-band MCP server descriptor the ACP client passes to `session/new`.
+ * The in-band MCP server descriptor the ACP client passes to `session/new` and
+ * resends on `session/resume`.
  *
- * AGY accepts `type: 'http'` servers there, connects eagerly, and keeps the
- * session's server set across `session/resume`. `name` is the same `dsh` AGY
- * used for the retired disk entry, so a cleaned-up host sees one namespace.
- * A test cross-checks this literal against `AGY_MCP_SERVER_NAME`.
+ * AGY accepts `type: 'http'` servers there and connects eagerly. The resend is
+ * required, not optional: each turn is a fresh `agy acp --stdio` child and a
+ * conversation does not carry its server set across the process boundary, so a
+ * resume that omits the descriptor would reconnect nothing (AGY then falls back
+ * to its built-in tools). `name` is the same `dsh` AGY used for the retired
+ * disk entry, so a cleaned-up host sees one namespace. A test cross-checks this
+ * literal against `AGY_MCP_SERVER_NAME`.
  */
 export interface DshMcpServerDescriptor {
   readonly type: 'http'

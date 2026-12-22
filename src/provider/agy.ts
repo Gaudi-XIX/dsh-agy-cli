@@ -202,7 +202,7 @@ export interface DshToolBridgeHandle {
   readonly setSession: (sessionId: string) => void
   /** URL AGY reaches the bridge on; undefined until the bridge is live. */
   readonly url: string | undefined
-  /** In-band `mcpServers` descriptor for `session/new`; a resume never resends it. */
+  /** In-band `mcpServers` descriptor sent on `session/new` and resent on `session/resume`. */
   readonly describe?: (() => DshMcpServerDescriptor) | undefined
   /** Per-turn request counters, read without handing the endpoint to the provider. */
   readonly requestStats?: (() => { readonly count: number; readonly lastAt: number | undefined }) | undefined

@@ -233,5 +233,40 @@ test('a dsh-owned turn with a live bridge mounts the dsh server eagerly on new a
 
   await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')], tools)
   assert.equal(captured[1].conversation, 'session-bridge', 'the second turn resumes the stored binding')
-  assert.deepEqual(captured[1]._meta, meta, 'resume carries the same whitelist without resending mcpServers')
+  assert.deepEqual(captured[1]._meta, meta, 'resume carries the same whitelist')
+  assert.deepEqual(captured[1].mcpServers, [descriptor], 'resume resends the live descriptor so a restarted host reconnects the bridge')
+})
+
+test('a bridge whose URL moved between turns is re-sent on resume', async () => {
+  let url = 'http://127.0.0.1:50001/mcp'
+  const captured = []
+  const adapter = new AgyAdapter(
+    { sessionMode: 'resume', toolPolicy: 'dsh-owned', model: 'gemini-test' },
+    {
+      sessionRegistry: new SessionRegistry(new InMemorySessionStore()),
+      dshContext: trustedDshContext(),
+      resolveToolBridge: () => ({
+        active: true,
+        inactiveReason: undefined,
+        get url() { return url },
+        setSession: () => {},
+        describe: () => ({ type: 'http', name: 'dsh', url }),
+        dispose: async () => {},
+      }),
+      acpTurn: async request => {
+        captured.push(request)
+        return answer(request, request.conversation ?? 'session-moved', request.conversation === undefined)
+      },
+    },
+  )
+  const tools = [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }]
+
+  await drain(adapter, [user('first question')], tools)
+  assert.equal(captured[0].mcpServers[0].url, 'http://127.0.0.1:50001/mcp')
+
+  // Simulate a host restart that moved the loopback port the bridge listens on.
+  url = 'http://127.0.0.1:50002/mcp'
+  await drain(adapter, [user('first question'), assistant(MARKER), user('follow up')], tools)
+  assert.equal(captured[1].conversation, 'session-moved', 'the second turn still resumes the stored binding')
+  assert.equal(captured[1].mcpServers[0].url, 'http://127.0.0.1:50002/mcp', 'resume carries the moved URL, never the dead one')
 })

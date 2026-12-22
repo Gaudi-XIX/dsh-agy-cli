@@ -15,7 +15,7 @@ export interface AcpTurnRequest {
   cwd?: string | undefined
   env?: NodeJS.ProcessEnv | undefined
   addDirs?: readonly string[] | undefined
-  /** In-band MCP servers for `session/new`; a resume never resends them. */
+  /** In-band MCP servers, sent on `session/new` and resent on `session/resume` so a resumed conversation reconnects the live bridge. */
   mcpServers?: readonly unknown[] | undefined
   /** AGY metadata carried on both `session/new` and `session/resume`. */
   _meta?: Record<string, unknown> | undefined
@@ -93,6 +93,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         : await session.resume({
           sessionId: request.conversation as string,
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
+          ...(request.mcpServers === undefined ? {} : { mcpServers: request.mcpServers }),
           ...(request._meta === undefined ? {} : { _meta: request._meta }),
         })
       request.onSession?.(resolved.sessionId)

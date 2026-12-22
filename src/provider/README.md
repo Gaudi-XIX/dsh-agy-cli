@@ -8,7 +8,7 @@
 - DSH messages 到 ACP content blocks 的确定性序列化。
 - ACP `session/update` 的 text delta、最终 `session/prompt` response、usage、finish reason 和错误映射。
 
-默认 `toolPolicy: reject` 会对非空 DSH tools 显式报错，不静默丢弃；显式 `toolPolicy: dsh-owned` 经 ACP `session/new` 的 `mcpServers` 把 DSH MCP server 挂进 AGY 会话，工具调用仍由 DSH ToolRuntime 执行（`src/mcp/bridge.ts`），权限由 `src/acp/permission.ts` 的应答器裁决；`agy-owned` 仅作为 0.6.x 兼容路径，继续由 AGY 独占内部工具执行。图像、采样控制和会话恢复按各自能力边界处理。
+默认 `toolPolicy: reject` 会对非空 DSH tools 显式报错，不静默丢弃；显式 `toolPolicy: dsh-owned` 经 ACP `session/new`（以及 `session/resume` 重发）的 `mcpServers` 把 DSH MCP server 挂进 AGY 会话，工具调用仍由 DSH ToolRuntime 执行（`src/mcp/bridge.ts`），权限由 `src/acp/permission.ts` 的应答器裁决；`agy-owned` 仅作为 0.6.x 兼容路径，继续由 AGY 独占内部工具执行。图像、采样控制和会话恢复按各自能力边界处理。
 
 M7 增加了每个 Adapter 实例的 AGY 进程并发上限和有界等待队列。通过 DSH bundle 注册时，Adapter 使用 Cordis `ctx.logger('dsh-agy-cli')` 输出脱敏的 JSON 生命周期记录；日志失败不会影响请求。
 

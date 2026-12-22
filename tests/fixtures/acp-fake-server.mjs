@@ -28,8 +28,9 @@ if (mode === 'garbage') {
 }
 
 const pendingServerRequests = new Map()
-// `echo-mcp` reports what `session/new` received, so a test can prove the MCP
-// catalogue reached the agent on the wire instead of staying in the provider.
+// `echo-mcp` reports what `session/new` or `session/resume` received, so a test
+// can prove the MCP catalogue reached the agent on the wire instead of staying
+// in the provider.
 let announcedMcpServers = null
 // `echo-meta` reports the `_meta` the session call carried, for either
 // `session/new` or `session/resume` (whichever created this child).
@@ -116,6 +117,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       respond(id, { sessionId: SESSION_ID, modes: {}, configOptions: [] })
       return
     case 'session/resume':
+      announcedMcpServers = params?.mcpServers ?? null
       announcedMeta = params?._meta ?? null
       respond(id, { sessionId: params?.sessionId ?? SESSION_ID, modes: {}, configOptions: [] })
       return
