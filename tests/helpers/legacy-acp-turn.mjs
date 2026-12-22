@@ -71,6 +71,7 @@ export function legacyTurn(fake) {
       env: request.env,
       addDirs: request.addDirs,
       mcpServers: request.mcpServers,
+      onPermissionDecision: request.onPermissionDecision,
       stdinMode: 'hold',
       model: request.model,
       mode: request.mode,

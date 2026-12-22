@@ -2408,23 +2408,19 @@ test('AgyAdapter serializes same-session calls while allowing separate sessions 
   assert.equal(maximum, 2)
 })
 
-test('AgyAdapter appends the EMPTY_RESPONSE retry hint at the prompt tail of the next turn in the same session', async () => {
+test('AgyAdapter retries an EMPTY_RESPONSE once inside the same request and the retry carries the hint', async () => {
   const captured = []
   const hint = 'previous attempt produced no text'
-  const turns = [
-    // Turn 1: AGY ends the turn with no text and no tool calls (print-mode
-    // soft-deny pattern) -> provider must throw EMPTY_RESPONSE.
-    [
-      { event: 'init', init: { agent: 'deepseek-proxy' } },
-      { event: 'result', result: { status: 'SUCCESS', response: '', usage: { totalTokens: 0 } } },
-    ],
-    // Turn 2 (the host retry): normal text response.
-    [
-      { event: 'init', init: { agent: 'deepseek-proxy' } },
-      { event: 'step_update', step_update: { text_delta: 'ok', usage: { totalTokens: 1 } } },
-      { event: 'result', result: { status: 'SUCCESS', response: 'ok', usage: { totalTokens: 1 } } },
-    ],
+  const emptyTurn = [
+    { event: 'init', init: { agent: 'deepseek-proxy' } },
+    { event: 'result', result: { status: 'SUCCESS', response: '', usage: { totalTokens: 0 } } },
   ]
+  const okTurn = [
+    { event: 'init', init: { agent: 'deepseek-proxy' } },
+    { event: 'step_update', step_update: { text_delta: 'ok', usage: { totalTokens: 1 } } },
+    { event: 'result', result: { status: 'SUCCESS', response: 'ok', usage: { totalTokens: 1 } } },
+  ]
+  const turns = [emptyTurn, okTurn, okTurn]
   const adapter = new AgyAdapter({ model: 'gemini-test' }, {
     acpTurn: legacyTurn( async req => {
       captured.push(req)
@@ -2437,23 +2433,78 @@ test('AgyAdapter appends the EMPTY_RESPONSE retry hint at the prompt tail of the
     }),
   })
   const sessionRequest = { ...request, sessionId: 'sess-empty-retry' }
-  await assert.rejects(async () => {
-    for await (const chunk of adapter.stream(sessionRequest)) chunk
-  }, /completed without a text response/)
-  // First turn: no hint yet.
-  assert.ok(!captured[0].prompt.includes(hint))
-  // Retry turn of the same session: hint appended at the prompt tail.
   const chunks = []
   for await (const chunk of adapter.stream(sessionRequest)) chunks.push(chunk)
+  assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'ok')
+  assert.equal(captured.length, 2)
+  assert.ok(!captured[0].prompt.includes(hint))
   assert.ok(captured[1].prompt.includes(hint))
   assert.ok(captured[1].prompt.indexOf(hint) > captured[1].prompt.indexOf('reply 123'))
-  assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'ok')
-  // One-shot consumption: a third turn of the same session carries no hint.
+  // One-shot consumption: a later turn of the same session carries no hint.
   for await (const chunk of adapter.stream(sessionRequest)) chunk
   assert.ok(!captured[2].prompt.includes(hint))
   // A different session never sees the hint.
   for await (const chunk of adapter.stream({ ...request, sessionId: 'sess-other' })) chunk
   assert.ok(!captured[3].prompt.includes(hint))
+})
+
+test('AgyAdapter gives up with EMPTY_RESPONSE after two consecutive empty turns', async () => {
+  const captured = []
+  const hint = 'previous attempt produced no text'
+  const adapter = new AgyAdapter({ model: 'gemini-test' }, {
+    acpTurn: legacyTurn( async req => {
+      captured.push(req)
+      req.onStdoutLine?.(JSON.stringify({ event: 'init', init: { agent: 'deepseek-proxy' } }))
+      req.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '', usage: { totalTokens: 0 } } }))
+      return result()
+    }),
+  })
+  await assert.rejects(async () => {
+    for await (const chunk of adapter.stream({ ...request, sessionId: 'sess-empty-twice' })) chunk
+  }, error => error.code === 'EMPTY_RESPONSE')
+  assert.equal(captured.length, 2)
+  assert.ok(captured[1].prompt.includes(hint))
+})
+
+test('AgyAdapter counts a bridge turn that reported tool calls but no text as EMPTY_RESPONSE and retries', async () => {
+  const captured = []
+  const toolBridge = {
+    active: true,
+    setSession() {},
+    url: 'http://127.0.0.1:51303/api/dsh-agy-cli/mcp/xyz',
+    requestStats: () => ({ count: 1, lastAt: Date.now() }),
+  }
+  let attempts = 0
+  const adapter = new AgyAdapter({
+    model: 'gemini-test',
+    toolPolicy: 'dsh-owned',
+    modelDiscovery: 'off',
+  }, {
+    dshContext: trustedDshContext(),
+    resolveToolBridge: () => toolBridge,
+    acpTurn: legacyTurn( async req => {
+      captured.push(req)
+      attempts += 1
+      req.onPermissionDecision?.({ decision: 'deny', tool: 'read_file', kind: 'read', reason: 'read outside the agy mcp schema cache' })
+      req.onStdoutLine?.(JSON.stringify({ event: 'init', init: { agent: 'deepseek-proxy' } }))
+      req.onStdoutLine?.(JSON.stringify({
+        event: 'step_update',
+        step: { step_type: 'tool', tool_info: { name: 'read_file' }, state: 'DONE' },
+        step_index: 1,
+      }))
+      if (attempts > 1) {
+        req.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'ok', usage: { totalTokens: 1 } } }))
+        req.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok', usage: { totalTokens: 1 } } }))
+      } else {
+        req.onStdoutLine?.(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '', usage: { totalTokens: 0 } } }))
+      }
+      return result()
+    }),
+  })
+  const chunks = []
+  for await (const chunk of adapter.stream({ ...request, sessionId: 'session-1', tools: [readFileTool] })) chunks.push(chunk)
+  assert.equal(attempts, 2)
+  assert.equal(chunks.find(chunk => chunk.type === 'text-delta')?.text, 'ok')
 })
 
 test('AgyAdapter main turn without a preset keeps workspace cwd and sends no slash-command flag', async () => {

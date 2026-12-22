@@ -19,6 +19,8 @@ export interface AcpTurnRequest {
   mcpServers?: readonly unknown[] | undefined
   /** AGY metadata carried on both `session/new` and `session/resume`. */
   _meta?: Record<string, unknown> | undefined
+  /** Observes every ACP tool-approval decision made for this turn. */
+  onPermissionDecision?: ((decision: import('./permission.js').AgyPermissionDecision) => void) | undefined
   model?: string | undefined
   mode?: string | undefined
   reasoningEffort?: string | undefined
@@ -85,6 +87,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         ? await session.newSession({
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
           mcpServers: request.mcpServers ?? [],
+          ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
           ...(request._meta === undefined ? {} : { _meta: request._meta }),
           ...(additionalDirectoriesOf(request).length === 0
             ? {}
@@ -94,6 +97,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
           sessionId: request.conversation as string,
           cwd: request.cwd ?? factory.cwd ?? process.cwd(),
           ...(request.mcpServers === undefined ? {} : { mcpServers: request.mcpServers }),
+          ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
           ...(request._meta === undefined ? {} : { _meta: request._meta }),
         })
       request.onSession?.(resolved.sessionId)

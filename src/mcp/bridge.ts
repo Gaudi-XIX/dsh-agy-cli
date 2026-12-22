@@ -201,6 +201,8 @@ const INSTRUCTIONS = [
   'Call a tool by its name; the DSH host validates arguments, applies its own',
   'permission policy, and returns the result. A result with isError=true means',
   'the host refused or failed the call — report it instead of retrying blindly.',
+  "The built-in read_file and view_file tools can only reach AGY's own MCP",
+  'schema cache and staged images; read project files with the mcp_dsh_ tools.',
 ].join(' ')
 
 function textOf(block: unknown): string | undefined {

@@ -6,6 +6,7 @@ import {
   agyPermissionResponse,
   decideAgyPermission,
   recordAgyPermissionDecision,
+  type AgyPermissionDecision,
   type AgyPermissionRequestParams,
 } from './permission.js'
 
@@ -63,6 +64,8 @@ export interface AcpPromptOptions {
 
 export interface AcpSessionCreateOptions {
   readonly cwd: string
+  /** Observes every ACP tool-approval decision made for this session. */
+  readonly onPermissionDecision?: ((decision: AgyPermissionDecision) => void) | undefined
   /** In-band MCP server descriptors; a JSON payload, so the shape is the caller's. */
   readonly mcpServers?: readonly unknown[]
   readonly additionalDirectories?: readonly string[]
@@ -102,6 +105,7 @@ export class AcpSession {
     if (this.cancelled) return agyPermissionCancelledResponse()
     const readableRoots = this.createOptions?.additionalDirectories
     const decision = decideAgyPermission(params, readableRoots === undefined ? {} : { readableRoots })
+    this.createOptions?.onPermissionDecision?.(decision)
     recordAgyPermissionDecision(params, decision)
     // A cancel can land while the decision is being logged; the agent must
     // then see the turn as cancelled rather than as an approval it can act on.

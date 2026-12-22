@@ -279,7 +279,7 @@ const DEFAULT_MAX_QUEUE = 32
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_EVENT_LINE_LENGTH = 1_048_576
-const EMPTY_RESPONSE_RETRY_HINT = 'Note: the previous attempt produced no text (a tool confirmation was likely denied in print mode). Reply directly with text now, or use only tools that run without permission confirmation.'
+const EMPTY_RESPONSE_RETRY_HINT = 'Note: the previous attempt produced no text. The built-in read_file/run_command tools are denied by DSH policy; to read project files or run commands, call the DSH MCP tools (names starting with mcp_dsh_), not the built-in tools. Otherwise reply directly with text now.'
 const EMPTY_RESPONSE_HINT_TTL_MS = 5 * 60_000
 const EMPTY_RESPONSE_HINT_MAX_SESSIONS = 64
 
@@ -1385,11 +1385,16 @@ export class AgyAdapter extends LlmAdapter {
     // answered: a turn cut down by its timeout must still leave the AGY
     // conversation addressable, exactly as the retired `init` event did.
     let observedConversationId: string | undefined
+    let permissionDenied = false
     const turnPromise = this.acpTurn({
       prompt,
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
       ...(turnCwd === undefined ? {} : { cwd: turnCwd }),
       ...(mcpServers === undefined ? {} : { mcpServers }),
+      onPermissionDecision: decision => {
+        telemetry.permissionEventCount += 1
+        if (decision.decision === 'deny') permissionDenied = true
+      },
       // The dsh-owned default agent keeps only the file readers and, when the
       // tool bridge is up, mounts the DSH server's tools as first-class tools.
       ...(this.toolPolicy === 'dsh-owned'
@@ -1631,7 +1636,13 @@ export class AgyAdapter extends LlmAdapter {
     if (reasoningOpen) {
       yield { type: 'block-end', index: 1, block: { type: 'reasoning', text: state.reasoning } }
     }
-    if (!blockStarted && state.toolCalls.length === 0 && telemetry.partialAnswerDelivered !== true) {
+    // Under the MCP bridge every tool runs inside the AGY turn, so a finished
+    // turn that delivered no text gave the user nothing even when AGY reported
+    // tool calls (a denied built-in tool cancels the invocation mid-turn). The
+    // structured tool protocol keeps the old rule: its tool calls are yielded
+    // to the host as blocks and legitimately carry no text.
+    if (!blockStarted && telemetry.partialAnswerDelivered !== true
+      && (state.toolCalls.length === 0 || (useToolBridge && permissionDenied))) {
       this.markEmptyResponse(sessionKey)
       throw new LlmError(
         'AGY completed without a text response',
@@ -1942,6 +1953,7 @@ export class AgyAdapter extends LlmAdapter {
       let protocolRepairHint: ProtocolRepairHint | undefined
       let protocolRepairReason: ToolProtocolRepairReason | undefined
       let acpAttempt = 0
+      let emptyResponseRetries = 0
       while (acpAttempt < 3 + this.toolProtocolRepairRetries) {
         acpAttempt += 1
         telemetry.attempt = acpAttempt
@@ -1973,10 +1985,18 @@ export class AgyAdapter extends LlmAdapter {
           // which `errorCodeOf` alone does not.
           const mapped = asLlmError(error)
           const code = mapped.code
+          // An empty turn is retried once inside this request. The retry carries
+          // the EMPTY_RESPONSE hint (markEmptyResponse ran inside the attempt),
+          // because the host does not retry a step that already produced a
+          // reasoning block — without this the user gets a silent empty reply.
+          if (code === EMPTY_RESPONSE_CODE && emptyResponseRetries === 0) {
+            emptyResponseRetries += 1
+            continue
+          }
           // A resume that failed cannot be retried as a resume: drop the binding,
           // say why in the diagnostic log, and replay the full history against a
           // fresh session. A user cancellation is not a resume failure.
-          if (requestedConversationId !== undefined && code !== 'ABORTED' && code !== DSH_CONTEXT_UNAVAILABLE_CODE) {
+          if (requestedConversationId !== undefined && code !== 'ABORTED' && code !== DSH_CONTEXT_UNAVAILABLE_CODE && code !== EMPTY_RESPONSE_CODE) {
             if (sessionKey !== undefined) this.sessions.delete(sessionKey)
             if (code === 'CONVERSATION_MISMATCH') telemetry.conversationMismatch = true
             telemetry.requestMode = 'full-fallback'

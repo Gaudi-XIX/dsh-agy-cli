@@ -71,7 +71,7 @@
 3. **批处理工具真接线（`apply_edits` / `read_slices`）**：批处理工具从原先仅在 Schema 投影层可见，已在 `src/mcp/bridge.ts` 接入真实调度执行路径，大模型可直接在单轮完成多文件原子替换或切片读取。本地执行受会话工作区写边界约束：取不到会话工作区时 fail-closed 拒写（不进入批处理入口），越界目标整体拒绝；显式设置 `DSH_AGY_ALLOW_OUTSIDE_CWD=1` 可关闭该边界。
 4. **全链路 transport 遥测禁用**：`src/agy/child-env.ts` 在每次 `agy acp --stdio` spawn 时强制注入 `DO_NOT_TRACK=1`、`ANTIGRAVITY_DISABLE_TELEMETRY=1`、`GOOGLE_CLOUD_DISABLE_TELEMETRY=1`、`DISABLE_TELEMETRY=1`，彻底根除断网时 Clearcut 每 5 秒重试风暴，并在启动失败时附着 `spawnStderrDetail`。
 5. **工具表按成本裁剪，缺什么先搜**：投影层只投基础执行/文件/检索动作（`isBaseDshTool` 单判据，不认识任何具体产品、不保存工具名清单），`DISCOVER_TOOLS_DESCRIPTOR` 与结构化工具协议正文两处都硬性写明「这张表本就不完整（属设计不是故障）、缺的能力先用 `dsh_discover_tools` 以关键词搜一次、搜过为空才可以说宿主没有」；表外名字的 `unknown tool` 错误文本同样带这条指路。
-6. **`EMPTY_RESPONSE` 会话级一次性兜底**：发生无文本且无工具调用的 `EMPTY_RESPONSE` 时标记当前会话（5 分钟 TTL，上限 64 个会话），同会话下一次请求自动在提示词末尾追加一次性文本回复引导，不改动稳定前缀以保住缓存命中，避免重复空转。
+6. **`EMPTY_RESPONSE` 同轮重试 + 会话级一次性兜底**：无正文的轮次（无文本且无工具调用，或 MCP 桥下工具确认被 ACP 权限应答器 deny 导致整轮中断）先在同一请求内自动重试一次，并在重试提示词末尾追加一次性引导（明确要求用 `mcp_dsh_*` 工具，内置 `read_file`/`run_command` 被拒）；仍为空才抛 `EMPTY_RESPONSE` 并标记会话（5 分钟 TTL，上限 64 个会话），同会话下一次请求再带一次引导，不改动稳定前缀以保住缓存命中。
 7. **技能全量透传与原生发现**：`src/agy/skills-config.ts` 在插件启用时幂等更新 `~/.gemini/config/skills.json`，注入 `~/.agents/skills` 全量全局技能目录且完整保留用户原有 `entries` / `inherits`；项目级技能依靠会话 `cwd` 原生发现 `.agents/skills`，不写技能白名单；ACP 子进程 argv 固定为 `agy acp --stdio`，不再有 `--disable-slash-commands` 这类预设开关。
 8. **刷新额度联动模型目录**：面板刷新额度（`refresh-quota`）对模型发现传 `{ force: true }` 跳过 5 分钟 TTL 缓存与失败冷却，前端直接消费返回的新 `catalog` / `catalogModels` 字段；旧传输的 `--mode` / `--disable-slash-commands` argv 冲突随传输退役消失，ACP 的模型与强度选项走 `session/set_config_option`。
 9. **模型发现期限、隐藏名单移除与图片按需暂存**：移除旧 `DISCOVERY_AWAIT_MS` 4 秒硬期限，等待上限统一由配置项 `modelDiscoveryTimeoutMs`（默认 `10000` ms，范围 `100`~`30000` ms）控制；`/status` 改为 `peekCatalog()` peek-first 优先读缓存不阻塞，插件启动时触发后台预热；彻底移除 `hiddenModels` 手动隐藏名单，发现即显示；带图轮不再换入专用预设，历史图也不会把整轮锁进图片检查模式（见第 10 条）。
@@ -226,7 +226,7 @@ npm run quota
 ### 2. `EMPTY_RESPONSE` 是什么意思？
 
 - **成因**：当模型试图调用一个被 ACP 权限应答器 deny 的 AGY 内置工具时（`session/request_permission` 返回 reject），本轮既没有生成正文也没有通过有效工具推进，插件将其捕获并抛出 `EMPTY_RESPONSE`。
-- **现行兜底**：从 `0.17.0` 起，触发 `EMPTY_RESPONSE` 时插件会记录该会话（5 分钟 TTL）；宿主重试或同会话下一次请求时，插件会在提示词末尾附着一次性引导语，提醒模型直接文本回复或仅使用通过 DSH MCP 暴露的工具，同时不破坏前缀缓存，避免连续空转。若高频出现，请确认 `toolPolicy` 为 `'dsh-owned'`（默认 AGY Agent + ACP 权限应答器已把内置工具挡在 deny；`dsh-agy-mcp-executor` 预设模板保留作回退用途）。
+- **现行兜底**：触发 `EMPTY_RESPONSE` 时先在同一请求内自动重试一次并附一次性引导（明确要求使用 `mcp_dsh_*` 工具；内置 `read_file`/`run_command` 被权限应答器拒绝）；仍为空才记录该会话（5 分钟 TTL），同会话下一次请求再附着一次引导语，同时不破坏前缀缓存，避免连续空转。若高频出现，请确认 `toolPolicy` 为 `'dsh-owned'`（默认 AGY Agent + ACP 权限应答器已把内置工具挡在 deny；`dsh-agy-mcp-executor` 预设模板保留作回退用途）。
 
 ### 3. 为什么 `agy` 看不到 DSH 的技能目录？
 
