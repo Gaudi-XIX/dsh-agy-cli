@@ -874,9 +874,9 @@ test('AgyAdapter bridges a validated DSH-owned tool call without exposing AGY to
     tools: [readFileTool],
   })) chunks.push(chunk)
 
-  // The ACP permission gate denies every built-in tool, so the prompt contract
-  // is the only way to act. Per-turn hooks retired with the one-shot transport:
-  // the turn runs in the bare DSH scratch cwd (session-cwd).
+  // The ACP permission gate still owns the final allow/deny call for every
+  // built-in tool, so the prompt contract is the only way to act. The scratch
+  // cwd (session-cwd) now carries only the native read gate hook — no longer bare.
   assert.match(String(captured[0]?.cwd), /[\\/]agy-cli[\\/]session-cwd$/)
   assert.match(captured[0]?.prompt ?? '', /=== DSH TOOL PROTOCOL V1 ===/)
   assert.match(captured[0]?.prompt ?? '', /read_file/)

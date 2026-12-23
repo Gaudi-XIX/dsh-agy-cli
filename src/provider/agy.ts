@@ -52,6 +52,8 @@ import {
 } from '../agy/idle-gate.js'
 import { getAgentPreset, type AgentPresetId } from '../agent-presets.js'
 import { dshHome } from '../dsh-home.js'
+import { agyDataRoots } from '../acp/permission.js'
+import { nativeReadGateEnv, prepareNativeReadGate } from './native-read-gate.js'
 import {
   AgyModelDiscovery,
   type AgyModelDiscoveryCommand,
@@ -971,12 +973,17 @@ type ProtocolRepairHint = Pick<
 /**
  * Scratch working directory for a dsh-owned turn. AGY loads
  * `<cwd>/.agents/hooks.json` into every session it starts, so this directory
- * must stay free of hooks: tool gating now lives in the ACP permission
- * responder (`src/acp/permission.ts`), not in a pre-tool hook.
+ * carries exactly one hook layer: the native read gate for built-in
+ * `read_file` / `view_file` (see `./native-read-gate.ts`). That hook answers
+ * `deny` in-band for reads DSH would reject anyway, so the model can fall back
+ * to `mcp_dsh_*` in the same turn instead of the denied call cancelling it. The
+ * final say still lives in the ACP permission responder
+ * (`src/acp/permission.ts`) — the hook never answers `allow`.
  */
 function prepareDshSessionCwd(): string {
   const dir = join(dshHome(), 'agy-cli', 'session-cwd')
   mkdirSync(dir, { recursive: true })
+  prepareNativeReadGate(dir)
   return dir
 }
 
@@ -1397,6 +1404,14 @@ export class AgyAdapter extends LlmAdapter {
     // conversation addressable, exactly as the retired `init` event did.
     let observedConversationId: string | undefined
     let permissionDenied = false
+    // The image bridge stages pixels under per-turn and cache directories; the
+    // ACP turn must be able to read them, exactly as the retired --add-dir flags
+    // used to allow. The same set is part of the native read gate's allow roots.
+    const turnDirs = [
+      ...(this.addDirs ?? []),
+      ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
+      ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
+    ]
     const turnPromise = this.acpTurn({
       prompt,
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
@@ -1422,13 +1437,23 @@ export class AgyAdapter extends LlmAdapter {
         // The image bridge stages pixels under per-turn and cache directories;
         // the ACP turn must be able to read them, exactly as the retired
         // --add-dir flags used to allow.
-        const dirs = [
-          ...(this.addDirs ?? []),
-          ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
-          ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
-        ]
-        return dirs.length === 0 ? {} : { addDirs: [...new Set(dirs)] }
+        return turnDirs.length === 0 ? {} : { addDirs: [...new Set(turnDirs)] }
       })(),
+      // The native read gate hook reads its allow roots from the child env key
+      // DSH_NATIVE_READ_GATE_ROOTS: the AGY MCP schema cache plus this turn's
+      // extra directories. AcpClient spawns with `options.env` as-is (it does
+      // not wrap buildAgyChildEnv), so spread process.env or PATH/HOME vanish.
+      ...(this.toolPolicy === 'dsh-owned'
+        ? {
+          env: {
+            ...process.env,
+            ...nativeReadGateEnv([
+              ...agyDataRoots(process.env).map(root => join(root, 'mcp')),
+              ...turnDirs,
+            ]),
+          },
+        }
+        : {}),
       model: route.model,
       ...(this.mode === undefined ? {} : { mode: this.mode }),
       ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
