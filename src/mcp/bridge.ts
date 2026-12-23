@@ -66,10 +66,30 @@ export interface DshToolBatchResultLike {
   }[]
 }
 
+/**
+ * The step identity the host's tool pipeline admits calls under. The host captures
+ * one `ToolStep` per model step (`ToolStep.capture(tools, agent)`) and hands it to
+ * `tools.execute`, where the pipeline and every publication guard read
+ * `exec.toolStep`. dsh-ops' guards (`executionToolStep(exec)` then
+ * `toolExecutable(tools, name, agent, step)`) deny a call whose execution carries
+ * no step with `PUBLICATION_IDENTITY_MISMATCH` / `POLICY_DENIED`. This bridge
+ * speaks that contract structurally: the object mirrors the exact snapshot
+ * `ToolStep.capture` takes from the public `getAll(agent)` reader — the same
+ * entries, keyed by name, with `declares` true only for the identical definition —
+ * so an AGY-initiated call arrives with a real admission snapshot, never a
+ * fabricated or preset-specific identity.
+ */
+export interface DshToolStepLike {
+  readonly agent: unknown
+  readonly declarations: readonly unknown[]
+  declares(definition: { readonly name?: unknown }): boolean
+}
+
 export interface DshToolRuntimeLike extends DshToolRegistryLike {
   execute(execution: {
     readonly calls: readonly DshToolCallLike[]
     readonly agent?: unknown
+    readonly toolStep?: DshToolStepLike
     readonly signal: AbortSignal
   }): Promise<DshToolBatchResultLike>
 }
@@ -632,6 +652,47 @@ function agentIn(resolved: unknown): unknown {
   return resolved
 }
 
+/**
+ * Capture the step snapshot the host's own `ToolStep.capture(tools, agent)` takes,
+ * from the public `getAll(agent)` reader the projection already relies on. Two
+ * things must hold for an identity to exist: a resolved live Agent (dsh-ops'
+ * guards also reject an `exec.agent`-less call) and a readable registry. When
+ * either is absent there is no truthful snapshot to attach, so the call keeps
+ * its previous shape rather than carrying a step that declares nothing.
+ */
+function captureToolStep(
+  tools: DshToolRuntimeLike,
+  agent: unknown,
+  log?: (message: string) => void,
+): DshToolStepLike | undefined {
+  if (agent === undefined || typeof tools.getAll !== 'function') return undefined
+  let declarations: readonly unknown[]
+  try {
+    declarations = tools.getAll(agent)
+  } catch (error) {
+    // An unreadable registry cannot yield a truthful snapshot; fail to "no
+    // identity" (the pre-fix behaviour) instead of attaching an empty step.
+    log?.(`dsh mcp bridge: tool registry getAll(agent) failed, running without a step identity: ${String(error)}`)
+    return undefined
+  }
+  // Mirror `ToolStep.capture`: `new Map(declarations.map(d => [d.name, d]))`, so a
+  // duplicate name keeps the last entry and `declares` compares by identity.
+  const byName = new Map<string, unknown>()
+  for (const definition of declarations) {
+    if (typeof definition === 'object' && definition !== null) {
+      const name = (definition as { name?: unknown }).name
+      if (typeof name === 'string') byName.set(name, definition)
+    }
+  }
+  return {
+    agent,
+    declarations,
+    declares(definition) {
+      return typeof definition.name === 'string' && byName.get(definition.name) === definition
+    },
+  }
+}
+
 async function executeDshTool(
   options: DshMcpBridgeOptions,
   sessionHandle: string,
@@ -811,11 +872,17 @@ async function executeDshTool(
   // pause depend on those two being the same value.
   const activityKeys = [...new Set([sessionHandle, ...(sessionKeys ?? [])])].filter(key => key.length > 0)
   for (const key of activityKeys) options.onToolActivity?.('start', key)
+  // The host executes a tool batch under the model step that admitted it; a bridge
+  // call is that batch, so it must carry the step identity or dsh-ops' publication
+  // guards deny it (PUBLICATION_IDENTITY_MISMATCH / POLICY_DENIED). Captured here,
+  // after the agent resolves, so a call with no agent still runs without a step.
+  const toolStep = captureToolStep(options.tools, agent, options.logger)
   let batch: DshToolBatchResultLike
   try {
     batch = await options.tools.execute({
       calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
       ...(agent === undefined ? {} : { agent }),
+      ...(toolStep === undefined ? {} : { toolStep }),
       signal: controller.signal,
     })
   } finally {

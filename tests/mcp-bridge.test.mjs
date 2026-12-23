@@ -573,6 +573,10 @@ test('the bridge executes a tool through the host pipeline with the resolved age
     assert.equal(executions[0].calls[0].name, 'read')
     assert.deepEqual(JSON.parse(executions[0].calls[0].arguments), { path: 'a.txt' })
     assert.ok(executions[0].calls[0].id, 'a correlation id is minted')
+    // This registry exposes no enumerable reader (`getAll`), so no truthful step
+    // snapshot exists; the call keeps its pre-fix shape instead of a fabricated one.
+    assert.equal(executions[0].toolStep, undefined,
+      'without a readable registry there is no step identity to attach')
 
     await bridge.dispose()
     assert.equal(webServer.routes.size, 0, 'dispose releases the route')
@@ -581,6 +585,146 @@ test('the bridge executes a tool through the host pipeline with the resolved age
       undefined,
       'the bridge never wrote an AGY config entry to unregister',
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the bridge attaches the host ToolStep snapshot dsh-ops guards require', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-step-'))
+  try {
+    const webServer = fakeWebServer()
+    const executions = []
+    const agent = { id: 'agent-step' }
+    const readDef = { name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }
+    const otherDef = { name: 'other', description: 'o', parameters: { type: 'object', properties: {} } }
+    const getAllScopes = []
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        getAll(scope) {
+          getAllScopes.push(scope)
+          return [readDef, otherDef]
+        },
+        async execute(exec) {
+          executions.push(exec)
+          return batchOf(exec, { isError: false, value: 'ok', content: [{ type: 'text', text: 'ok' }] })
+        },
+      },
+      sessionController: { async resolveAgent() { return agent } },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+    assert.equal(bridge.active, true)
+
+    bridge.setSession('session-step')
+    const path = new URL(bridge.url).pathname
+    const { status } = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'read', arguments: {} },
+    }))
+    assert.equal(status, 200)
+
+    assert.equal(executions.length, 1)
+    const step = executions[0].toolStep
+    assert.ok(step, 'a step identity rides the host tool batch')
+    assert.equal(step.agent, agent, 'the step is bound to the same resolved agent')
+    assert.deepEqual(step.declarations, [readDef, otherDef], 'declarations mirror the getAll(agent) snapshot')
+    assert.equal(step.declares(readDef), true, 'declares the exact registered definition')
+    assert.equal(step.declares(otherDef), true)
+    assert.equal(step.declares({ name: 'read' }), false, 'a same-name impostor object is not declared')
+    assert.equal(step.declares({ name: 'missing' }), false)
+    assert.ok(getAllScopes.includes(agent), 'the snapshot was read for the live agent')
+
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the bridge attaches no step identity when the session agent cannot be resolved', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-nostep-'))
+  try {
+    const webServer = fakeWebServer()
+    const executions = []
+    const readDef = { name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        getAll() { return [readDef] },
+        async execute(exec) {
+          executions.push(exec)
+          return batchOf(exec, { isError: false, value: 'ok', content: [] })
+        },
+      },
+      sessionController: { async resolveAgent() { return undefined } },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+    assert.equal(bridge.active, true)
+
+    bridge.setSession('session-noagent')
+    const path = new URL(bridge.url).pathname
+    const { status } = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'read', arguments: {} },
+    }))
+    assert.equal(status, 200)
+    assert.equal(executions.length, 1)
+    assert.equal(executions[0].agent, undefined)
+    assert.equal(executions[0].toolStep, undefined, 'without an agent there is no step to attach')
+
+    await bridge.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('dsh_call_tool forwards the same resolved-agent step identity as a top-level call', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-calltool-step-'))
+  try {
+    const webServer = fakeWebServer()
+    const executions = []
+    const agent = { id: 'agent-calltool' }
+    const readDef = { name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        getAll() { return [readDef] },
+        async execute(exec) {
+          executions.push(exec)
+          return batchOf(exec, { isError: false, value: 'ok', content: [] })
+        },
+      },
+      sessionController: { async resolveAgent() { return { agent } } },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+    assert.equal(bridge.active, true)
+
+    bridge.setSession('session-calltool')
+    const path = new URL(bridge.url).pathname
+    const { status } = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'dsh_call_tool', arguments: { name: 'read', arguments: {} } },
+    }))
+    assert.equal(status, 200)
+    assert.equal(executions.length, 1, 'the target tool ran through the host pipeline')
+    const step = executions[0].toolStep
+    assert.ok(step, 'dsh_call_tool carries the same step identity')
+    assert.equal(step.agent, agent)
+    assert.equal(step.declares(readDef), true)
+
+    await bridge.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })
   }
