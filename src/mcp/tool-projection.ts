@@ -122,7 +122,7 @@ export function isBaseDshTool(name: string): boolean {
 
 export const DISCOVER_TOOLS_DESCRIPTOR: McpToolDescriptor = Object.freeze({
   name: 'dsh_discover_tools',
-  description: 'This tool list is intentionally incomplete: only base execution, file, and search actions are projected to keep every turn cheap, and that is by design, not a failure. If a capability you need is not listed, call dsh_discover_tools with keywords to search the full host registry and mount the matching tool by name; a mounted tool is immediately callable in the same session. Only after a keyword search returns nothing may you tell the user the host does not provide that capability, so search first whenever you are unsure.',
+  description: 'This tool list is intentionally incomplete: only base execution, file, and search actions are projected to keep every turn cheap, and that is by design, not a failure. If a capability you need is not listed, call dsh_discover_tools with keywords to search the full host registry and mount the matching tool by name. A newly mounted tool joins the top-level tool list on the next turn; it is not a new top-level function on this turn, so do not call mcp_dsh_<tool> for it yet. Call it in this same turn through dsh_call_tool with {"name":"<tool name>","arguments":{...}}. Only after a keyword search returns nothing may you tell the user the host does not provide that capability, so search first whenever you are unsure.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -136,6 +136,27 @@ export const DISCOVER_TOOLS_DESCRIPTOR: McpToolDescriptor = Object.freeze({
         description: 'Optional array of specific tool names to mount into the session immediately.',
       },
     },
+    additionalProperties: false,
+  },
+})
+
+export const CALL_TOOL_DESCRIPTOR: McpToolDescriptor = Object.freeze({
+  name: 'dsh_call_tool',
+  description: 'Call a DSH host tool by its exact registry name with its arguments object. Use this to call a tool that dsh_discover_tools just mounted in the same turn: the client caches the tool list per turn, so the new tool appears as its own top-level function only on the next turn. The call runs through the full DSH host pipeline and returns the tool result.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        description: 'Exact DSH tool name, as returned by dsh_discover_tools.',
+      },
+      arguments: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Arguments object for the named tool; omit when it takes none.',
+      },
+    },
+    required: ['name'],
     additionalProperties: false,
   },
 })
@@ -157,9 +178,11 @@ function readSchemaName(value: unknown): string | undefined {
 }
 
 /**
- * Project the registry. `listChanged: false` is advertised to AGY, so the set
- * is snapshotted per request rather than pushed; a profile change simply takes
- * effect on the next turn.
+ * Project the registry. `listChanged: false` is advertised to AGY and the
+ * endpoint has no server-to-client stream, so AGY caches this list for the
+ * turn. A tool mounted after that snapshot is therefore reachable in the same
+ * turn through the always-projected `dsh_call_tool` forwarder; it joins the
+ * top-level list on the next turn.
  */
 /**
  * Check a call's arguments against the projected schema, mechanically.
@@ -285,8 +308,13 @@ export function projectDshTools(
       inputSchema: parameters,
     })
   }
-  if (options.adaptiveBaseOnly === true && allow === undefined && tools.length < maxTools) {
-    tools.push(DISCOVER_TOOLS_DESCRIPTOR)
+  if (options.adaptiveBaseOnly === true && allow === undefined) {
+    for (const bridgeTool of [DISCOVER_TOOLS_DESCRIPTOR, CALL_TOOL_DESCRIPTOR]) {
+      if (seen.has(bridgeTool.name)) continue
+      if (tools.length >= maxTools) break
+      seen.add(bridgeTool.name)
+      tools.push(bridgeTool)
+    }
   }
   // Composite batch tools (apply_edits / read_slices): projected like the
   // discovery descriptor — exempt from the base-tool gate, but still subject

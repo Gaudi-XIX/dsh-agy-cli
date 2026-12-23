@@ -32,6 +32,7 @@ import {
   validateToolArguments,
   NEVER_PROJECTED_TOOLS,
   DISCOVER_TOOLS_DESCRIPTOR,
+  CALL_TOOL_DESCRIPTOR,
   isBaseDshTool,
   type DshToolRegistryLike,
   type ToolProjectionResult,
@@ -201,6 +202,10 @@ const INSTRUCTIONS = [
   'Call a tool by its name; the DSH host validates arguments, applies its own',
   'permission policy, and returns the result. A result with isError=true means',
   'the host refused or failed the call — report it instead of retrying blindly.',
+  'This tool list is fixed for the turn: after dsh_discover_tools mounts a tool',
+  'that was not listed, do not call its own top-level function yet; call it in',
+  'the same turn through dsh_call_tool with its name and arguments. Its own',
+  'top-level function appears on the next turn.',
   "The built-in read_file and view_file tools can only reach AGY's own MCP",
   'schema cache and staged images; read project files with the mcp_dsh_ tools.',
 ].join(' ')
@@ -664,6 +669,7 @@ async function executeDshTool(
       matchingCount: matched.length,
       currentlyMounted: Array.from(mountedSet).sort(),
       newlyMounted,
+      sameTurnCall: 'Call newly mounted tools in this same turn through dsh_call_tool: {"name":"<tool name>","arguments":{...}}. Do not try their own mcp_dsh_<tool> names on this turn; those top-level functions appear on the next turn.',
       tools: matched.map(t => ({
         name: t.name,
         description: t.description,
@@ -675,6 +681,34 @@ async function executeDshTool(
       content: [{ type: 'text', text: filterToolOutput(JSON.stringify(payload, null, 2)) }],
       isError: false,
     }
+  }
+
+  if (name === CALL_TOOL_DESCRIPTOR.name) {
+    const rawArguments = args.arguments
+    if (rawArguments !== undefined && (typeof rawArguments !== 'object' || rawArguments === null || Array.isArray(rawArguments))) {
+      return { content: [{ type: 'text', text: 'invalid arguments: "arguments" must be an object' }], isError: true }
+    }
+    const problems = validateToolArguments(CALL_TOOL_DESCRIPTOR.inputSchema, args)
+    if (problems.length > 0) {
+      return { content: [{ type: 'text', text: `invalid arguments: ${problems.join('; ')}` }], isError: true }
+    }
+    const targetName = typeof args.name === 'string' ? args.name.trim() : ''
+    if (targetName.length === 0) {
+      return { content: [{ type: 'text', text: 'invalid arguments: "name" must not be empty' }], isError: true }
+    }
+    if (targetName === CALL_TOOL_DESCRIPTOR.name) {
+      return {
+        content: [{ type: 'text', text: `invalid arguments: ${CALL_TOOL_DESCRIPTOR.name} cannot call itself` }],
+        isError: true,
+      }
+    }
+    return executeDshTool(
+      options,
+      sessionHandle,
+      targetName,
+      (rawArguments ?? {}) as Record<string, unknown>,
+      sessionKeys,
+    )
   }
 
   // Bridge-level gates first, independent of agent resolution: a tool the
@@ -707,7 +741,7 @@ async function executeDshTool(
       return {
         content: [{
           type: 'text',
-          text: `unknown tool "${name}": the tool list this session was given is incomplete by design, so call dsh_discover_tools with keywords to search the host registry and mount the matching tool before telling the user the host cannot do it.`,
+          text: `unknown tool "${name}": the tool list this session was given is incomplete by design, so call dsh_discover_tools with keywords to search the host registry and mount the matching tool, then call it in this same turn through dsh_call_tool (or use its own top-level name on the next turn) before telling the user the host cannot do it.`,
         }],
         isError: true,
       }

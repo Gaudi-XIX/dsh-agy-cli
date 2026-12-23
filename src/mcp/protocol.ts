@@ -195,6 +195,10 @@ export class McpServerSession {
       : undefined
     return {
       protocolVersion: negotiateProtocolVersion(params.protocolVersion),
+      // The endpoint is POST-only and has no server-to-client stream, so no
+      // tools/list_changed notification can be delivered. Do not advertise a
+      // capability we cannot honour; same-turn access to newly mounted tools
+      // goes through the always-declared dsh_call_tool forwarder instead.
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: this.handlers.serverName, version: this.handlers.serverVersion },
       instructions: this.handlers.instructions,

@@ -678,7 +678,7 @@ test('the bridge falls back to agentsLookup when sessionController rejects with 
   }
 })
 
-test('tool projection in adaptiveBaseOnly mode projects only base tools and discovery', () => {
+test('tool projection in adaptiveBaseOnly mode projects only base tools, discovery and the same-turn forwarder', () => {
   const projection = projectDshTools({
     schemas: () => [
       { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
@@ -688,7 +688,7 @@ test('tool projection in adaptiveBaseOnly mode projects only base tools and disc
       { name: 'schedule_create', description: 'sc', parameters: { type: 'object' } },
     ],
   }, { adaptiveBaseOnly: true })
-  assert.deepEqual(projection.tools.map(tool => tool.name), ['apply_edits', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices', 'write'])
+  assert.deepEqual(projection.tools.map(tool => tool.name), ['apply_edits', 'dsh_call_tool', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices', 'write'])
   assert.ok(projection.excluded.includes('wechat_send'))
   assert.ok(projection.excluded.includes('schedule_create'))
 })
@@ -701,7 +701,7 @@ test('tool projection in adaptiveBaseOnly mode honors mounted tools', () => {
       { name: 'wechat_send', description: 'ws', parameters: { type: 'object' } },
     ],
   }, { adaptiveBaseOnly: true, mountedTools: new Set(['wechat_send']) })
-  assert.deepEqual(projection.tools.map(tool => tool.name), ['apply_edits', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices', 'wechat_send'])
+  assert.deepEqual(projection.tools.map(tool => tool.name), ['apply_edits', 'dsh_call_tool', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices', 'wechat_send'])
 })
 
 test('tool projection preserves both ops tools and raw fallback tools, keeping subagent in drawer', () => {
@@ -721,6 +721,7 @@ test('tool projection preserves both ops tools and raw fallback tools, keeping s
   assert.ok(projection.excluded.includes('subagent'))
   assert.deepEqual(projection.tools.map(tool => tool.name), [
     'apply_edits',
+    'dsh_call_tool',
     'dsh_discover_tools',
     'ops_bash',
     'ops_edit_file',
@@ -883,7 +884,7 @@ test('the bridge supports dsh_discover_tools and on-demand tool mounting', async
     assert.equal(list1.status, 200)
     const initialList = JSON.parse(list1.body).result
     const toolNames = initialList.tools.map(t => t.name)
-    assert.deepEqual(toolNames, ['apply_edits', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices'])
+    assert.deepEqual(toolNames, ['apply_edits', 'dsh_call_tool', 'dsh_discover_tools', 'pwsh', 'read', 'read_slices'])
 
     // Query discovery and mount wechat_send
     const call1 = await postRoute(webServer, path, bridge.endpoint.token, JSON.stringify({
@@ -1190,7 +1191,7 @@ test('the bridge routes read_slices end-to-end', async () => {
   }
 })
 
-test('dsh_discover_tools description guides two-step discovery without naming any concrete tool', () => {
+test('dsh_discover_tools description guides discovery and points at the same-turn forwarder without naming any concrete host tool', () => {
   const descriptor = projectDshTools({
     schemas: () => [
       { name: 'pwsh', description: 'p', parameters: { type: 'object' } },
@@ -1205,7 +1206,10 @@ test('dsh_discover_tools description guides two-step discovery without naming an
   assert.match(text, /search first/i)
   assert.match(text, /dsh_discover_tools/)
   assert.match(text, /mount/i)
-  // Machine-agnostic: no concrete tool name other than dsh_discover_tools itself.
+  assert.match(text, /dsh_call_tool/)
+  assert.match(text, /next turn/i)
+  assert.doesNotMatch(text, /immediately callable in the same session/)
+  // Machine-agnostic: no concrete host tool name, only the bridge's own fixed tool names.
   for (const name of ['pwsh', 'stub_nonbase_tool', 'web_search', 'web_fetch', 'ops_bash']) {
     assert.ok(!text.includes(name), `description must not hardcode tool name: ${name}`)
   }
