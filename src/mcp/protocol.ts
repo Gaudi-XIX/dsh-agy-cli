@@ -69,7 +69,14 @@ export interface McpServerHandlers {
   readonly serverVersion: string
   readonly instructions: string
   /** Tools exposed for one session; re-read on every `tools/list`. */
-  listTools(sessionId: string): Promise<readonly McpToolDescriptor[]>
+  listTools(sessionId: string, attemptTag?: string): Promise<readonly McpToolDescriptor[]>
+  /**
+   * The client cancelled an in-flight request. AGY sends this when its
+   * session-start MCP preload deadline expires; the attempt tag lets the
+   * bridge retract a `tools/list` completion for that attempt even if the
+   * stale response is only being processed now.
+   */
+  onRequestCancelled?(sessionId: string, attemptTag?: string): void
   /**
    * Execute one tool call for a session. Rejections become `isError` results.
    * `sessionKeys` carries every key that can name the session (the client's own
@@ -123,7 +130,7 @@ export class McpServerSession {
     return this.clientInfo
   }
 
-  async handleMessage(raw: string, sessionHandle = ''): Promise<McpJsonRpcResponse | undefined> {
+  async handleMessage(raw: string, sessionHandle = '', attemptTag?: string): Promise<McpJsonRpcResponse | undefined> {
     this.sessionHandle = sessionHandle
     let parsed: unknown
     try {
@@ -147,7 +154,7 @@ export class McpServerSession {
     const id = parsed.id
     const isRequest = typeof id === 'string' || typeof id === 'number'
     try {
-      const result = await this.dispatch(parsed.method, isRecord(parsed.params) ? parsed.params : {})
+      const result = await this.dispatch(parsed.method, isRecord(parsed.params) ? parsed.params : {}, attemptTag)
       // Notifications carry no id and must not be answered.
       if (!isRequest) return undefined
       if (result === NOTIFICATION) return undefined
@@ -165,18 +172,20 @@ export class McpServerSession {
     }
   }
 
-  private async dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
+  private async dispatch(method: string, params: Record<string, unknown>, attemptTag?: string): Promise<unknown> {
     switch (method) {
       case 'initialize':
         return this.initialize(params)
       case 'notifications/initialized':
-      case 'notifications/cancelled':
       case 'notifications/roots/list_changed':
+        return NOTIFICATION
+      case 'notifications/cancelled':
+        this.handlers.onRequestCancelled?.(this.resolveSession(params), attemptTag)
         return NOTIFICATION
       case 'ping':
         return {}
       case 'tools/list':
-        return { tools: await this.handlers.listTools(this.resolveSession(params)) }
+        return { tools: await this.handlers.listTools(this.resolveSession(params), attemptTag) }
       case 'tools/call':
         return this.callTool(params)
       default:

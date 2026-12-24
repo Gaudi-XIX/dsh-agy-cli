@@ -17,6 +17,19 @@ export interface AcpTurnRequest {
   addDirs?: readonly string[] | undefined
   /** In-band MCP servers, sent on `session/new` and resent on `session/resume` so a resumed conversation reconnects the live bridge. */
   mcpServers?: readonly unknown[] | undefined
+  /**
+   * Optional per-attempt MCP attachment factory, superseding `mcpServers`.
+   * Attempt 1 rides the initial `session/new` or `session/resume`. When its
+   * `settled()` reports that the server never finished `tools/list`, AGY's
+   * preload already timed out silently; the runner then re-attaches a fresh
+   * descriptor via `session/resume` on the same AGY session, which makes AGY
+   * retry the MCP handshake.
+   */
+  mcpAttempt?: (attempt: number) => AcpMcpAttempt | undefined
+  /** Observes each preload verification result (diagnostics only). */
+  onMcpPreloadAttempt?: (report: AcpMcpPreloadReport) => void
+  /** Total attachments including the first one. Defaults to 3, clamped to 1..5. */
+  maxMcpPreloadAttempts?: number
   /** AGY metadata carried on both `session/new` and `session/resume`. */
   _meta?: Record<string, unknown> | undefined
   /** Observes every ACP tool-approval decision made for this turn. */
@@ -42,6 +55,23 @@ export interface AcpTurnResult extends AcpPromptResult {
   sessionId: string
   /** True when the turn created a session instead of resuming one. */
   created: boolean
+}
+
+export interface AcpMcpAttempt {
+  /** In-band `mcpServers` value for this attempt. */
+  readonly servers: readonly unknown[]
+  /**
+   * True when the server finished listing tools for this attempt. Absent means
+   * the caller cannot observe preload, so no retry is attempted.
+   */
+  readonly settled?: () => boolean
+}
+
+export interface AcpMcpPreloadReport {
+  readonly attempt: number
+  readonly sessionId: string
+  readonly settled: boolean
+  readonly error?: string
 }
 
 export type AcpTurn = (request: AcpTurnRequest) => Promise<AcpTurnResult>
@@ -82,11 +112,20 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
     const session = new AcpSession(client)
     try {
       await session.initialize()
+      const cwd = request.cwd ?? factory.cwd ?? process.cwd()
+      const mcpAt = (attempt: number): AcpMcpAttempt | undefined => {
+        const fromFactory = request.mcpAttempt?.(attempt)
+        if (fromFactory !== undefined) return fromFactory
+        return attempt === 1 && request.mcpServers !== undefined
+          ? { servers: request.mcpServers }
+          : undefined
+      }
       const created = request.conversation === undefined
+      let attachment = mcpAt(1)
       const resolved = created
         ? await session.newSession({
-          cwd: request.cwd ?? factory.cwd ?? process.cwd(),
-          mcpServers: request.mcpServers ?? [],
+          cwd,
+          mcpServers: attachment?.servers ?? [],
           ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
           ...(request._meta === undefined ? {} : { _meta: request._meta }),
           ...(additionalDirectoriesOf(request).length === 0
@@ -95,12 +134,51 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         })
         : await session.resume({
           sessionId: request.conversation as string,
-          cwd: request.cwd ?? factory.cwd ?? process.cwd(),
-          ...(request.mcpServers === undefined ? {} : { mcpServers: request.mcpServers }),
+          cwd,
+          ...(attachment?.servers === undefined ? {} : { mcpServers: attachment.servers }),
           ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
           ...(request._meta === undefined ? {} : { _meta: request._meta }),
         })
       request.onSession?.(resolved.sessionId)
+      if (attachment?.settled !== undefined) {
+        const maxAttempts = Math.max(1, Math.min(5, request.maxMcpPreloadAttempts ?? 3))
+        // A timed-out preload leaves a late tools/list and its cancellation
+        // notification queued on the event loop together with the response.
+        // Let those already-arrived frames run first so a cancelled attempt
+        // cannot look settled merely because its stale reply was read now.
+        await settleTransportEvents()
+        let settled = settleAttachment(attachment)
+        request.onMcpPreloadAttempt?.({ attempt: 1, sessionId: resolved.sessionId, settled })
+        for (let attempt = 2; !settled && attempt <= maxAttempts; attempt += 1) {
+          const next = mcpAt(attempt)
+          if (next?.settled === undefined) break
+          try {
+            // Same AGY session, fresh descriptor: AGY reconnects the MCP
+            // client and repeats server/discover -> initialize -> tools/list.
+            await session.resume({
+              sessionId: resolved.sessionId,
+              cwd,
+              mcpServers: [...next.servers],
+              ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
+              ...(request._meta === undefined ? {} : { _meta: request._meta }),
+            })
+            await settleTransportEvents()
+          } catch (error) {
+            // The original session is still valid; proceed degraded rather
+            // than failing the whole turn because a retry could not be sent.
+            request.onMcpPreloadAttempt?.({
+              attempt,
+              sessionId: resolved.sessionId,
+              settled: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+            break
+          }
+          attachment = next
+          settled = settleAttachment(next)
+          request.onMcpPreloadAttempt?.({ attempt, sessionId: resolved.sessionId, settled })
+        }
+      }
       await applyConfig(session, request)
 
       const blocks: AcpContentBlock[] = [{ type: 'text', text: request.prompt }]
@@ -133,6 +211,19 @@ function additionalDirectoriesOf(request: AcpTurnRequest): string[] {
 
 function isCancelled(result: AcpPromptResult): boolean {
   return CANCELLED_STOP_REASONS.has(String(result.stopReason).toLowerCase())
+}
+
+function settleAttachment(attachment: AcpMcpAttempt): boolean {
+  try {
+    return attachment.settled?.() ?? true
+  } catch {
+    return false
+  }
+}
+
+/** Give already-arrived ACP/MCP frames (notably a preload cancellation) a poll cycle to land. */
+function settleTransportEvents(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 20))
 }
 
 /**

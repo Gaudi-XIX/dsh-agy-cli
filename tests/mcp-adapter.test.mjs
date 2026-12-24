@@ -204,6 +204,67 @@ test('the bridge descriptor rides session/new as the only MCP server entry', asy
   assert.deepEqual(captured[0]?.mcpServers, [descriptor])
 })
 
+test('a bridge that reports preload completion gets per-attempt tagged descriptors', async () => {
+  const captured = []
+  const settled = new Set()
+  const adapter = new AgyAdapter(
+    { enabled: true, toolPolicy: 'dsh-owned', model: 'gemini-3.8-flash' },
+    {
+      acpTurn: legacyTurn(async request => {
+        captured.push(request)
+        request.onStdoutLine?.(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'ok' } }))
+        return {
+          sessionId: 'session-1',
+          created: true,
+          stopReason: 'end_turn',
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }
+      }),
+      resolveToolBridge: () => ({
+        active: true,
+        inactiveReason: undefined,
+        url: 'http://127.0.0.1:9/mcp',
+        setSession: () => {},
+        describe: tag => ({
+          type: 'http',
+          name: 'dsh',
+          url: 'http://127.0.0.1:9/mcp',
+          headers: [
+            { name: 'Authorization', value: 'Bearer fixture' },
+            ...(tag === undefined ? [] : [{ name: 'X-Dsh-Agy-Attempt', value: tag }]),
+          ],
+        }),
+        preloadSettled: tag => settled.has(tag),
+        dispose: async () => {},
+      }),
+      dshContext: trustedDshContext(),
+    },
+  )
+
+  for await (const _chunk of adapter.stream({
+    provider: 'agy',
+    model: 'gemini-3.8-flash',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    sessionId: 'session-1',
+    tools: [{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } }],
+  })) {}
+
+  const request = captured[0]
+  assert.equal(typeof request?.mcpAttempt, 'function', 'the retry factory rides the turn')
+  const tagOf = attempt => attempt.servers[0].headers.find(h => h.name === 'X-Dsh-Agy-Attempt')?.value
+  const first = request.mcpAttempt(1)
+  const tag1 = tagOf(first)
+  assert.match(tag1 ?? '', /^[0-9a-f-]{36}$/)
+  assert.equal(first.settled(), false, 'no tools/list recorded for the tag yet')
+  settled.add(tag1)
+  assert.equal(first.settled(), true)
+  assert.equal(request.mcpAttempt(1), first, 'attempt 1 is memoized so the legacy field and the probe share one tag')
+  assert.equal(tagOf({ servers: request.mcpServers }), tag1, 'mcpServers carries that same tagged attempt')
+  const second = request.mcpAttempt(2)
+  assert.notEqual(tagOf(second), tag1, 'a retry never reuses the previous attempt tag')
+  assert.equal(second.settled(), false)
+})
+
 /** A bridge handle that is live and records the session it was pointed at. */
 function liveBridge() {
   const seen = []

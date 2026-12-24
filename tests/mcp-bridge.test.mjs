@@ -43,7 +43,7 @@ function fakeWebServer(port = 43117) {
 }
 
 /** Drive the mounted route the way AGY would: loopback socket, bearer token. */
-async function postRoute(webServer, path, token, body) {
+async function postRoute(webServer, path, token, body, extraHeaders = {}) {
   const route = webServer.routes.get(path)
   assert.ok(route, `route ${path} is mounted`)
   let status
@@ -60,7 +60,7 @@ async function postRoute(webServer, path, token, body) {
   }
   const req = {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, ...extraHeaders },
     socket: { remoteAddress: '127.0.0.1' },
     async *[Symbol.asyncIterator]() {
       yield Buffer.from(body, 'utf8')
@@ -484,6 +484,75 @@ test('the bridge describes itself in-band and writes no AGY config', async () =>
       undefined,
       'no allow rule is written to AGY settings',
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the bridge tags each MCP attachment and records tools/list completion per attempt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-mcp-attempt-'))
+  try {
+    const webServer = fakeWebServer()
+    const bridge = await startDshMcpBridge({
+      webServer,
+      tools: {
+        schemas: () => [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+        execute: async exec => batchOf(exec, { isError: false, value: 'ok' }),
+      },
+      sessionController: { async resolveAgent() { return { id: 'agent-attempt' } } },
+      serverVersion: '1.0.0',
+      agyConfigRoot: root,
+      agySettingsRoot: root,
+    })
+    try {
+      assert.equal(typeof bridge.preloadSettled, 'function')
+      const tagged = bridge.describe('attempt-A')
+      assert.deepEqual(tagged.headers, [
+        { name: 'Authorization', value: `Bearer ${bridge.endpoint.token}` },
+        { name: 'X-Dsh-Agy-Attempt', value: 'attempt-A' },
+      ])
+      assert.equal(bridge.describe().headers.length, 1, 'an untagged descriptor stays exactly as before')
+      assert.equal(bridge.preloadSettled('attempt-A'), false)
+
+      const path = new URL(bridge.url).pathname
+      const list = (id, headers = {}) => postRoute(
+        webServer,
+        path,
+        bridge.endpoint.token,
+        JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list', params: {} }),
+        headers,
+      )
+      await list(1, { 'x-dsh-agy-attempt': 'attempt-B' })
+      assert.equal(bridge.preloadSettled('attempt-B'), true)
+      assert.equal(bridge.preloadSettled('attempt-A'), false, 'another attempt tag cannot vouch for A')
+
+      const cancel = tag => postRoute(
+        webServer,
+        path,
+        bridge.endpoint.token,
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }),
+        { 'x-dsh-agy-attempt': tag },
+      )
+      // AGY cancels the timed-out tools/list, then the stale reply may still
+      // be processed when the event loop frees up. Cancellation retracts it.
+      const cancelled = await cancel('attempt-B')
+      assert.equal(cancelled.status, 202)
+      assert.equal(bridge.preloadSettled('attempt-B'), false, 'cancellation retracts a late completion')
+      await list(2, { 'x-dsh-agy-attempt': 'attempt-B' })
+      assert.equal(bridge.preloadSettled('attempt-B'), false, 'a cancelled attempt stays unsettled even if its stale reply lands')
+
+      await cancel('attempt-C')
+      await list(3, { 'x-dsh-agy-attempt': 'attempt-C' })
+      assert.equal(bridge.preloadSettled('attempt-C'), false, 'cancellation before the stale reply also wins')
+
+      await list(4, { 'x-dsh-agy-attempt': 'attempt-A' })
+      assert.equal(bridge.preloadSettled('attempt-A'), true)
+
+      await list(5, { 'x-dsh-agy-attempt': 'not a valid tag!' })
+      assert.equal(bridge.preloadSettled('not a valid tag!'), false, 'malformed tags are ignored')
+    } finally {
+      await bridge.dispose()
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

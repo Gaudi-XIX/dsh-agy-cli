@@ -112,3 +112,83 @@ test('session/resume resends the live mcpServers descriptor on the wire', async 
     'a resumed conversation must reconnect the current bridge, not a dead URL from an earlier process',
   )
 })
+
+function taggedDescriptor(tag) {
+  return {
+    type: 'http',
+    name: 'dsh',
+    url: 'http://127.0.0.1:9/mcp',
+    headers: [
+      { name: 'Authorization', value: 'Bearer probe-token' },
+      { name: 'X-Dsh-Agy-Attempt', value: tag },
+    ],
+  }
+}
+
+async function historyOf(turnOptions) {
+  const updates = []
+  const result = await turnFor('echo-mcp-history')({
+    prompt: 'hello',
+    ...turnOptions,
+    onUpdate: update => updates.push(update),
+  })
+  return { result, history: JSON.parse(updates[0].content.text) }
+}
+
+test('a preload that never settled is retried on the same session with a fresh descriptor', async () => {
+  const asked = []
+  const reports = []
+  const { result, history } = await historyOf({
+    mcpAttempt: attempt => {
+      asked.push(attempt)
+      return {
+        servers: [taggedDescriptor(`tag-${attempt}`)],
+        settled: () => attempt >= 2,
+      }
+    },
+    onMcpPreloadAttempt: report => reports.push(report),
+  })
+  assert.equal(result.created, true)
+  assert.equal(result.stopReason, 'end_turn')
+  assert.deepEqual(asked, [1, 2], 'the runner stops asking once an attempt settles')
+  assert.deepEqual(history.map(entry => entry.method), ['session/new', 'session/resume'])
+  assert.equal(history[0].servers[0].headers[1].value, 'tag-1')
+  assert.equal(history[1].sessionId, 'fake-session-1', 'the retry targets the session AGY just created')
+  assert.equal(history[1].servers[0].headers[1].value, 'tag-2')
+  assert.deepEqual(
+    reports.map(report => [report.attempt, report.settled]),
+    [[1, false], [2, true]],
+  )
+})
+
+test('a settled first attachment is not re-sent', async () => {
+  const reports = []
+  const { history } = await historyOf({
+    mcpAttempt: attempt => ({
+      servers: [taggedDescriptor(`tag-${attempt}`)],
+      settled: () => true,
+    }),
+    onMcpPreloadAttempt: report => reports.push(report),
+  })
+  assert.deepEqual(history.map(entry => entry.method), ['session/new'])
+  assert.deepEqual(reports.map(report => [report.attempt, report.settled]), [[1, true]])
+})
+
+test('an unsettled preload stops retrying at the attempt cap and still runs the prompt', async () => {
+  const reports = []
+  const { result, history } = await historyOf({
+    mcpAttempt: attempt => ({
+      servers: [taggedDescriptor(`tag-${attempt}`)],
+      settled: () => false,
+    }),
+    maxMcpPreloadAttempts: 3,
+    onMcpPreloadAttempt: report => reports.push(report),
+  })
+  assert.equal(result.stopReason, 'end_turn')
+  assert.deepEqual(history.map(entry => entry.method), ['session/new', 'session/resume', 'session/resume'])
+  assert.deepEqual(history.map(entry => entry.servers[0].headers[1].value), ['tag-1', 'tag-2', 'tag-3'])
+  assert.deepEqual(
+    reports.map(report => [report.attempt, report.settled]),
+    [[1, false], [2, false], [3, false]],
+  )
+})

@@ -32,6 +32,8 @@ import {
 } from '../agy/process.js'
 import {
   createAcpTurn,
+  type AcpMcpAttempt,
+  type AcpMcpPreloadReport,
   type AcpTurn,
   type AcpTurnResult,
 } from '../acp/runner.js'
@@ -205,7 +207,9 @@ export interface DshToolBridgeHandle {
   /** URL AGY reaches the bridge on; undefined until the bridge is live. */
   readonly url: string | undefined
   /** In-band `mcpServers` descriptor sent on `session/new` and resent on `session/resume`. */
-  readonly describe?: (() => DshMcpServerDescriptor) | undefined
+  readonly describe?: ((attemptTag?: string) => DshMcpServerDescriptor) | undefined
+  /** True once the bridge answered `tools/list` for this attempt tag. */
+  readonly preloadSettled?: ((attemptTag: string) => boolean) | undefined
   /** Per-turn request counters, read without handing the endpoint to the provider. */
   readonly requestStats?: (() => { readonly count: number; readonly lastAt: number | undefined }) | undefined
 }
@@ -1363,7 +1367,7 @@ export class AgyAdapter extends LlmAdapter {
     protocolRepairReason: ToolProtocolRepairReason | undefined,
     useToolBridge: boolean,
     skipToolResults: boolean,
-    mcpServers: readonly unknown[] | undefined,
+    mcpAttemptFor: ((attempt: number) => AcpMcpAttempt | undefined) | undefined,
     idleControl: IdleControlBinding | undefined,
   ): AsyncGenerator<StreamChunk, AttemptOutcome, void> {
     if (toolProtocol !== undefined
@@ -1412,11 +1416,36 @@ export class AgyAdapter extends LlmAdapter {
       ...(prepared.imageDirectory === undefined ? [] : [prepared.imageDirectory]),
       ...(prepared.imageCacheDirectory === undefined ? [] : [prepared.imageCacheDirectory]),
     ]
+    // Describe each in-band MCP attachment exactly once: attempt 1 is also
+    // handed over as the legacy `mcpServers` field for older runners, and the
+    // preload verification below must observe the same tag that was sent.
+    const attemptCache = new Map<number, AcpMcpAttempt | undefined>()
+    const attemptAt = mcpAttemptFor === undefined
+      ? undefined
+      : (attempt: number): AcpMcpAttempt | undefined => {
+          if (!attemptCache.has(attempt)) attemptCache.set(attempt, mcpAttemptFor(attempt))
+          return attemptCache.get(attempt)
+        }
+    const mcpServers = attemptAt?.(1)?.servers
     const turnPromise = this.acpTurn({
       prompt,
       ...(requestedConversationId === undefined ? {} : { conversation: requestedConversationId }),
       ...(turnCwd === undefined ? {} : { cwd: turnCwd }),
       ...(mcpServers === undefined ? {} : { mcpServers }),
+      ...(attemptAt === undefined ? {} : {
+        mcpAttempt: attemptAt,
+        onMcpPreloadAttempt: (report: AcpMcpPreloadReport) => {
+          appendAgyDiagnosticRecord({
+            event: 'agy.mcp.preload',
+            at: Date.now(),
+            requestId: telemetry.requestId,
+            attempt: report.attempt,
+            sessionId: report.sessionId,
+            outcome: report.settled ? 'settled' : 'missing',
+            ...(report.error === undefined ? {} : { error: report.error }),
+          })
+        },
+      }),
       onPermissionDecision: decision => {
         telemetry.permissionEventCount += 1
         if (decision.decision === 'deny') permissionDenied = true
@@ -1978,9 +2007,30 @@ export class AgyAdapter extends LlmAdapter {
       // never a requirement: any failure while resuming drops the binding and
       // replays the full history against a fresh session instead of failing.
       // The bridge's endpoint is only knowable now: the descriptor carries the
-      // live loopback URL and token, so it is read per request, not cached.
-      const mcpServerDescriptor = useToolBridge ? toolBridge?.describe?.() : undefined
-      const mcpServers = mcpServerDescriptor === undefined ? undefined : [mcpServerDescriptor]
+      // live loopback URL and token, so it is built per attempt, not cached.
+      // When the bridge can report preload completion, each attempt gets its
+      // own tag so the runner can detect AGY's silent preload timeout and
+      // re-attach the server before the prompt goes out.
+      const activeBridge = useToolBridge ? toolBridge : undefined
+      const describeBridge = activeBridge?.describe
+      const preloadSettled = activeBridge?.preloadSettled
+      let mcpAttemptFor: ((attempt: number) => AcpMcpAttempt | undefined) | undefined
+      if (describeBridge !== undefined) {
+        const verifyPreload = typeof preloadSettled === 'function'
+        const firstTag = verifyPreload ? randomUUID() : undefined
+        mcpAttemptFor = (attempt: number): AcpMcpAttempt | undefined => {
+          const tag = verifyPreload
+            ? (attempt === 1 && firstTag !== undefined ? firstTag : randomUUID())
+            : undefined
+          const descriptor = describeBridge(tag)
+          return {
+            servers: [descriptor],
+            ...(verifyPreload && tag !== undefined
+              ? { settled: () => preloadSettled(tag) === true }
+              : {}),
+          }
+        }
+      }
       let requestedConversationId = sessionKey === undefined || this.sessionMode === 'full'
         ? undefined
         : this.sessions.get(sessionKey)?.agySessionId
@@ -2010,7 +2060,7 @@ export class AgyAdapter extends LlmAdapter {
             protocolRepairReason,
             useToolBridge,
             cancelledBinding,
-            mcpServers,
+            mcpAttemptFor,
             idleControl,
           )
           protocolRepair = false

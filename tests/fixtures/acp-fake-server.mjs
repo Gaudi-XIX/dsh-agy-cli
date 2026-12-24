@@ -32,6 +32,9 @@ const pendingServerRequests = new Map()
 // can prove the MCP catalogue reached the agent on the wire instead of staying
 // in the provider.
 let announcedMcpServers = null
+// Every session/new and session/resume in order, so a test can prove the
+// runner re-attached MCP servers after a silent preload timeout.
+const mcpHistory = []
 // `echo-meta` reports the `_meta` the session call carried, for either
 // `session/new` or `session/resume` (whichever created this child).
 let announcedMeta = null
@@ -57,6 +60,8 @@ async function runTurn(id, params) {
         type: 'text',
         text: mode === 'echo-mcp'
           ? JSON.stringify(announcedMcpServers)
+          : mode === 'echo-mcp-history'
+            ? JSON.stringify(mcpHistory)
           : mode === 'echo-meta'
             ? JSON.stringify(announcedMeta)
             : 'hello ',
@@ -113,11 +118,13 @@ createInterface({ input: process.stdin }).on('line', line => {
       return
     case 'session/new':
       announcedMcpServers = params?.mcpServers ?? null
+      mcpHistory.push({ method: 'session/new', servers: announcedMcpServers })
       announcedMeta = params?._meta ?? null
       respond(id, { sessionId: SESSION_ID, modes: {}, configOptions: [] })
       return
     case 'session/resume':
       announcedMcpServers = params?.mcpServers ?? null
+      mcpHistory.push({ method: 'session/resume', sessionId: params?.sessionId ?? null, servers: announcedMcpServers })
       announcedMeta = params?._meta ?? null
       respond(id, { sessionId: params?.sessionId ?? SESSION_ID, modes: {}, configOptions: [] })
       return

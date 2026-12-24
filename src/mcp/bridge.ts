@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import {
+  MCP_ATTEMPT_HEADER,
   mountMcpEndpoint,
   resolveMcpEndpointIdentity,
   type DshWebServerLike,
@@ -179,15 +180,20 @@ export interface DshMcpServerDescriptor {
   readonly type: 'http'
   readonly name: 'dsh'
   readonly url: string
-  readonly headers: readonly { readonly name: 'Authorization'; readonly value: string }[]
+  readonly headers: readonly { readonly name: string; readonly value: string }[]
 }
 
-export function dshMcpServerDescriptor(url: string, token: string): DshMcpServerDescriptor {
+export function dshMcpServerDescriptor(url: string, token: string, attemptTag?: string): DshMcpServerDescriptor {
   return {
     type: 'http',
     name: 'dsh',
     url,
-    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+    headers: [
+      { name: 'Authorization', value: `Bearer ${token}` },
+      ...(attemptTag === undefined || attemptTag.length === 0
+        ? []
+        : [{ name: MCP_ATTEMPT_HEADER, value: attemptTag }]),
+    ],
   }
 }
 
@@ -213,7 +219,14 @@ export interface DshMcpBridge {
    * session call, so the descriptor is passed rather than written to disk.
    * Optional so hand-written bridge fakes stay valid.
    */
-  readonly describe?: () => DshMcpServerDescriptor
+  readonly describe?: (attemptTag?: string) => DshMcpServerDescriptor
+  /**
+   * True once this bridge has answered `tools/list` for the given attempt tag.
+   * AGY reports nothing when its session-start MCP preload times out, so the
+   * adapter stamps each attachment with a fresh tag and checks this ledger
+   * afterwards; a late reply from an older tag never counts for the current one.
+   */
+  readonly preloadSettled?: (attemptTag: string) => boolean
   readonly dispose: () => Promise<void>
 }
 
@@ -334,6 +347,25 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
   }
 
   let endpoint: McpEndpoint
+  const preloadSettledTags = new Map<string, number>()
+  const cancelledPreloadTags = new Set<string>()
+  const rememberPreloadSettled = (attemptTag: string): void => {
+    preloadSettledTags.delete(attemptTag)
+    preloadSettledTags.set(attemptTag, Date.now())
+    if (preloadSettledTags.size > 1024) {
+      const oldest = preloadSettledTags.keys().next().value
+      if (oldest !== undefined) preloadSettledTags.delete(oldest)
+    }
+  }
+  const forgetPreloadAttempt = (attemptTag: string): void => {
+    preloadSettledTags.delete(attemptTag)
+    cancelledPreloadTags.delete(attemptTag)
+    cancelledPreloadTags.add(attemptTag)
+    if (cancelledPreloadTags.size > 1024) {
+      const oldest = cancelledPreloadTags.values().next().value
+      if (oldest !== undefined) cancelledPreloadTags.delete(oldest)
+    }
+  }
   try {
     // Project lazily on every `tools/list`: the bridge starts during plugin
     // load, but the file, shell, and web tools only join `ctx.tools` once the
@@ -349,14 +381,18 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
       serverName: AGY_MCP_SERVER_NAME,
       serverVersion: options.serverVersion,
       instructions: INSTRUCTIONS,
-      listTools: async (sessionHandle) => {
+      listTools: async (sessionHandle, attemptTag) => {
         const agent = await agentOf(options, sessionHandle)
         const projection = projectVisibleTools(options, agent, sessionHandle)
         const dropped = projection.excluded.filter(name => !NEVER_PROJECTED_TOOLS.has(name))
         options.logger?.(
           `dsh mcp bridge: listTools session="${sessionHandle}" agent=${agent === undefined ? 'none' : 'resolved'} tools=${projection.tools.length}${dropped.length === 0 ? '' : ` dropped=${dropped.join(',')}`}`,
         )
+        if (attemptTag !== undefined && !cancelledPreloadTags.has(attemptTag)) rememberPreloadSettled(attemptTag)
         return projection.tools
+      },
+      onRequestCancelled: (_sessionHandle, attemptTag) => {
+        if (attemptTag !== undefined) forgetPreloadAttempt(attemptTag)
       },
       callTool: (sessionHandle, name, args, sessionKeys) => executeDshTool(options, sessionHandle, name, args, sessionKeys),
       ...(options.logger === undefined ? {} : { logger: options.logger }),
@@ -383,7 +419,8 @@ export async function startDshMcpBridge(options: DshMcpBridgeOptions): Promise<D
     url: liveUrl,
     setSession: handle => endpoint.setSession(handle),
     requestStats: () => endpoint.requestStats(),
-    describe: () => dshMcpServerDescriptor(liveUrl, endpoint.token),
+    describe: attemptTag => dshMcpServerDescriptor(liveUrl, endpoint.token, attemptTag),
+    preloadSettled: attemptTag => preloadSettledTags.has(attemptTag),
     dispose: async () => {
       if (disposed) return
       disposed = true

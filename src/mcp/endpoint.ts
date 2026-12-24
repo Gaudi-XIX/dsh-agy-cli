@@ -72,7 +72,9 @@ export interface McpEndpointOptions {
   readonly serverName: string
   readonly serverVersion: string
   readonly instructions: string
-  readonly listTools: (sessionId: string) => Promise<readonly McpToolDescriptor[]>
+  readonly listTools: (sessionId: string, attemptTag?: string) => Promise<readonly McpToolDescriptor[]>
+  /** The client cancelled a request for this session (attempt-tagged preload cancellations included). */
+  readonly onRequestCancelled?: (sessionId: string, attemptTag?: string) => void
   readonly callTool: (
     sessionId: string,
     name: string,
@@ -98,6 +100,23 @@ export interface McpEndpoint {
 }
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024
+/**
+ * Per-attempt correlation header carried by the in-band MCP descriptor.
+ *
+ * AGY's session-start MCP preload has a short deadline and reports nothing to
+ * the ACP client when it expires. The adapter therefore stamps each attempt
+ * with its own tag and asks the bridge whether a `tools/list` for that tag was
+ * actually answered; a late response from an earlier attempt cannot vouch for
+ * the current one.
+ */
+export const MCP_ATTEMPT_HEADER = 'X-Dsh-Agy-Attempt'
+const MCP_ATTEMPT_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+
+function attemptTagOf(req: IncomingMessage): string | undefined {
+  const raw = req.headers[MCP_ATTEMPT_HEADER.toLowerCase()]
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' && MCP_ATTEMPT_PATTERN.test(value) ? value : undefined
+}
 
 /** Loopback-only, shared with the settings panel routes. */
 export function isLoopback(address: string | undefined): boolean {
@@ -154,7 +173,10 @@ export function mountMcpEndpoint(
     serverName: options.serverName,
     serverVersion: options.serverVersion,
     instructions: options.instructions,
-    listTools: sessionHandle => options.listTools(sessionHandle),
+    listTools: (sessionHandle, attemptTag) => options.listTools(sessionHandle, attemptTag),
+    ...(options.onRequestCancelled === undefined
+      ? {}
+      : { onRequestCancelled: (sessionHandle: string, attemptTag?: string) => options.onRequestCancelled?.(sessionHandle, attemptTag) }),
     callTool: (sessionHandle, name, args, sessionKeys) => options.callTool(sessionHandle, name, args, sessionKeys),
   })
 
@@ -187,12 +209,13 @@ export function mountMcpEndpoint(
       // request is self-identifying and the concurrent-overwrite window
       // documented here is closed (see resolveSession in protocol.ts).
       const requestedSession = sessionHandle
+      const attemptTag = attemptTagOf(req)
       const body = await readBody(req)
       if (body.trim().length === 0) {
         send(res, 400, 'empty request body', 'text/plain; charset=utf-8')
         return
       }
-      const response = await session.handleMessage(body, requestedSession)
+      const response = await session.handleMessage(body, requestedSession, attemptTag)
       if (response === undefined) {
         // Notification: MCP expects 202 with no body.
         res.writeHead(202, { 'content-length': 0 })
