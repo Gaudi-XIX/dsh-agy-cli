@@ -32,13 +32,27 @@ function fakeWebServer() {
 // The diagnose handler reads `ctx.llm` on the *outer* context (the one that
 // owns `inject`), not on the injected inner context, so the service has to be
 // placed there to reproduce either state.
-// Every context gets a default fake connection whose admission always passes
-// (requestRejection -> undefined), mirroring the host web profile where the
-// service is mounted. Tests that need a specific verdict override it via
-// `extra.connection`; tests for the fail-closed path remove it entirely.
+// Every context gets a `connection` stub in the DSH 0.3 shape the live host
+// mounts: `admit()` / `authentication` exist and the removed 0.2 method
+// `requestRejection()` does not. The panel router must work with exactly this
+// shape — a stub still carrying `requestRejection` would hide the regression
+// these tests exist to catch.
+function dsh03Connection() {
+  return {
+    rpc: { handle: () => async () => {}, intercept: () => async () => {} },
+    fetch: { register: () => async () => {} },
+    browserPeer: { interactions: 'none' },
+    allowsRemoteAuthorities: false,
+    createSharedFetchHandler: () => { throw new Error('panel routes do not compose fetch handlers') },
+    admit: () => ({ rejection: 401 }),
+    createPeer: () => { throw new Error('panel routes do not mint Peers') },
+    authentication: { register: () => async () => {}, authenticate: () => ({ rejection: 401 }) },
+  }
+}
+
 function fakeContext(webServer, extra = {}) {
   const services = {
-    connection: { requestRejection: () => undefined },
+    connection: dsh03Connection(),
     ...extra,
   }
   return {
@@ -100,6 +114,33 @@ function fakeResponse() {
     get json() { return JSON.parse(body) },
     get body() { return body },
   }
+}
+
+/**
+ * Mirrors DSH 0.3 carrier admission order for one test request.
+ *
+ * The carrier answers the admission decision itself before any route handler
+ * runs: `auth` defaults to `required`, so an unauthenticated request is refused
+ * with 401 and a cross-site or foreign-Origin request with 403. `verdict`
+ * stands in for that decision, which keeps the refusal half covered without
+ * stubbing a `connection` method DSH 0.3 no longer exposes.
+ */
+async function carrierDispatch(ws, path, { method = 'GET', body = null, headers = {}, verdict = 'pass' } = {}) {
+  const route = ws.routes.get(path)
+  assert.ok(route, `route ${path} is registered`)
+  assert.equal(route.auth, 'required', `route ${path} must ask the carrier for authenticated admission`)
+  const resp = fakeResponse()
+  if (verdict !== 'pass') {
+    resp.res.writeHead(verdict, { 'Content-Type': 'application/json; charset=utf-8' })
+    resp.res.end(JSON.stringify(verdict === 401 ? { ok: false, error: 'unauthorized' } : { ok: false, error: 'forbidden' }))
+    return resp
+  }
+  const req = fakeRequest(method, path, body, headers)
+  await new Promise((resolve) => {
+    resp.res.on('finish', resolve)
+    route.handler(req, resp.res)
+  })
+  return resp
 }
 
 test('web router: registers required /plugins/agy-cli/* routes', () => {
@@ -623,16 +664,78 @@ test('web router: built artifact no longer carries the old 4s discovery deadline
   assert.equal(built.includes('DISCOVERY_AWAIT_MS'), false, 'the 4s discovery deadline constant must not survive the build')
 })
 
-test('web router: cross-site request is rejected with 403 before the handler', async () => {
+const PANEL_ROUTES = [
+  '/plugins/agy-cli/diagnose',
+  '/plugins/agy-cli/card-ping',
+  '/plugins/agy-cli/status',
+  '/plugins/agy-cli/config',
+  '/plugins/agy-cli/pool/refresh-quota',
+  '/plugins/agy-cli/auth',
+]
+
+test('web router: every panel route asks the carrier for required admission', () => {
+  // DSH 0.3 gates carrier routes behind host authentication by default. Stating
+  // `auth: 'required'` on each registration is what keeps the refusal half of
+  // the boundary intact now that the handler no longer self-checks — a route
+  // silently opting into `anonymous` (or omitting the policy, if a future
+  // carrier changed its default) is the regression this asserts against.
   const ws = fakeWebServer()
-  const ctx = fakeContext(ws, {
-    connection: { requestRejection: () => 403 },
+  const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
+  for (const path of PANEL_ROUTES) {
+    const route = ws.routes.get(path)
+    assert.ok(route, `${path} is registered`)
+    assert.equal(route.auth, 'required', `${path} must declare auth: 'required'`)
+  }
+  dispose()
+})
+
+test('web router: unauthenticated and hostile-Origin requests are still refused', async () => {
+  // The carrier answers this decision itself before any handler runs, so the
+  // test replays that verdict through `carrierDispatch` instead of stubbing a
+  // connection method DSH 0.3 no longer exposes. What matters here is that the
+  // business payload never leaks past a refusal.
+  const ws = fakeWebServer()
+  const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
+
+  const unauthenticated = await carrierDispatch(ws, '/plugins/agy-cli/status', { verdict: 401 })
+  assert.equal(unauthenticated.status, 401)
+  assert.equal(unauthenticated.json.ok, false)
+  assert.equal(unauthenticated.json.error, 'unauthorized')
+  assert.equal('plugin' in unauthenticated.json, false, 'the business handler payload must not leak past the guard')
+
+  const crossSite = await carrierDispatch(ws, '/plugins/agy-cli/status', {
+    headers: { 'sec-fetch-site': 'cross-site' },
+    verdict: 403,
   })
-  const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' })
+  assert.equal(crossSite.status, 403)
+  assert.equal(crossSite.json.ok, false)
+  assert.equal(crossSite.json.error, 'forbidden')
+  assert.equal('plugin' in crossSite.json, false, 'the business handler payload must not leak past the guard')
+
+  const hostileOrigin = await carrierDispatch(ws, '/plugins/agy-cli/config', {
+    method: 'POST',
+    body: { key: 'defaultEffort', value: 'high' },
+    headers: { origin: 'http://evil.example' },
+    verdict: 403,
+  })
+  assert.equal(hostileOrigin.status, 403)
+  assert.equal(hostileOrigin.json.error, 'forbidden')
+  assert.equal(hostileOrigin.json.key, undefined, 'the config write must not run for a hostile Origin')
+
+  dispose()
+})
+
+test('web router: a non-loopback peer is refused by the route itself', async () => {
+  // Defence in depth. The carrier already refuses foreign peers, but this panel
+  // only serves the local GUI, so the handler repeats the check rather than
+  // trusting a carrier policy that could loosen later.
+  const ws = fakeWebServer()
+  const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
   const route = ws.routes.get('/plugins/agy-cli/status')
   assert.ok(route)
 
-  const req = fakeRequest('GET', '/plugins/agy-cli/status', null, { 'sec-fetch-site': 'cross-site' })
+  const req = fakeRequest('GET', '/plugins/agy-cli/status')
+  req.socket = { remoteAddress: '10.1.2.3' }
   const resp = fakeResponse()
   await new Promise((resolve) => {
     resp.res.on('finish', resolve)
@@ -641,103 +744,70 @@ test('web router: cross-site request is rejected with 403 before the handler', a
 
   assert.equal(resp.status, 403)
   assert.equal(resp.json.ok, false)
-  assert.equal(resp.json.error, 'forbidden')
+  assert.equal(resp.json.error, 'loopback only')
   assert.equal('plugin' in resp.json, false, 'the business handler payload must not leak past the guard')
   dispose()
 })
 
-test('web router: request with a malicious Origin is rejected with 403', async () => {
+test('web router: DSH 0.3 connection shape reaches every panel route', async () => {
+  // Regression for the 0.20.0 breakage: the router called
+  // `connection.requestRejection()`, which DSH 0.3 removed, and the resulting
+  // throw turned every `/plugins/agy-cli/*` route into 403
+  // 'host admission unavailable'. `fakeContext`'s default stub is exactly the
+  // 0.3 shape (`admit` / `authentication`, no `requestRejection`), so a router
+  // that still probed the old method fails here.
   const ws = fakeWebServer()
-  const ctx = fakeContext(ws, {
-    connection: { requestRejection: () => 403 },
-  })
-  const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' })
-  const route = ws.routes.get('/plugins/agy-cli/config')
-  assert.ok(route)
+  const dispose = setupWebRoutes(fakeContext(ws), { enabled: true, model: 'gemini-3.8-flash' })
+  try {
+    const status = await carrierDispatch(ws, '/plugins/agy-cli/status')
+    assert.equal(status.status, 200)
+    assert.equal(status.json.plugin, 'dsh-agy-cli')
+    assert.equal(status.json.enabled, true)
+    assert.notEqual(status.json.error, 'host admission unavailable')
 
-  const req = fakeRequest('POST', '/plugins/agy-cli/config', { key: 'defaultEffort', value: 'high' }, { origin: 'http://evil.example' })
-  const resp = fakeResponse()
-  await new Promise((resolve) => {
-    resp.res.on('finish', resolve)
-    route.handler(req, resp.res)
-  })
+    const refresh = await carrierDispatch(ws, '/plugins/agy-cli/pool/refresh-quota', { method: 'POST' })
+    assert.equal(refresh.status, 200)
+    assert.equal(refresh.json.ok, true)
+    assert.notEqual(refresh.json.error, 'host admission unavailable')
 
-  assert.equal(resp.status, 403)
-  assert.equal(resp.json.ok, false)
-  assert.equal(resp.json.error, 'forbidden')
-  assert.equal(resp.json.key, undefined, 'the config write must not run for a hostile Origin')
-  dispose()
+    for (const path of ['/plugins/agy-cli/diagnose', '/plugins/agy-cli/auth']) {
+      const answer = await carrierDispatch(ws, path)
+      assert.equal(answer.status, 200, `${path} must answer 200`)
+      assert.notEqual(answer.json.error, 'host admission unavailable', `${path} must not report an unavailable admission service`)
+    }
+
+    const ping = await carrierDispatch(ws, '/plugins/agy-cli/card-ping', {
+      method: 'POST',
+      body: { props: ['plugins.bundle.config'] },
+    })
+    assert.equal(ping.status, 200, 'card-ping must answer 200')
+
+    const config = await carrierDispatch(ws, '/plugins/agy-cli/config', {
+      method: 'POST',
+      body: { key: 'defaultEffort', value: 'high' },
+    })
+    assert.equal(config.status, 200)
+    assert.equal(config.json.ok, true)
+  } finally {
+    dispose()
+  }
 })
 
-test('web router: unauthenticated request is rejected with 401', async () => {
-  const ws = fakeWebServer()
-  const ctx = fakeContext(ws, {
-    connection: { requestRejection: () => 401 },
-  })
-  const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' })
-  const route = ws.routes.get('/plugins/agy-cli/status')
-  assert.ok(route)
-
-  const req = fakeRequest('GET', '/plugins/agy-cli/status', null, {})
-  const resp = fakeResponse()
-  await new Promise((resolve) => {
-    resp.res.on('finish', resolve)
-    route.handler(req, resp.res)
-  })
-
-  assert.equal(resp.status, 401)
-  assert.equal(resp.json.ok, false)
-  assert.equal(resp.json.error, 'unauthorized')
-  assert.equal('plugin' in resp.json, false, 'the business handler payload must not leak past the guard')
-  dispose()
-})
-
-test('web router: missing connection service fails closed with 403', async () => {
+test('web router: a profile without a connection service still fails closed', async () => {
+  // Admission is the carrier's job, but a profile with no `connection` service
+  // at all cannot have gone through carrier admission either. The handler keeps
+  // refusing it (403 'host admission unavailable'), so dropping the service is
+  // never a way to reach the panel on the loopback fence alone. What changed in
+  // DSH 0.3 is only *how* it checks: the service's presence, not a call into the
+  // removed `requestRejection()`.
   const ws = fakeWebServer()
   const ctx = fakeContext(ws, { connection: undefined })
   const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' })
-  const route = ws.routes.get('/plugins/agy-cli/status')
-  assert.ok(route)
-
-  const req = fakeRequest('GET', '/plugins/agy-cli/status')
-  const resp = fakeResponse()
-  await new Promise((resolve) => {
-    resp.res.on('finish', resolve)
-    route.handler(req, resp.res)
-  })
-
-  assert.equal(resp.status, 403, 'no admission authority must fail closed, not fall back to loopback-only')
+  const resp = await carrierDispatch(ws, '/plugins/agy-cli/status')
+  assert.equal(resp.status, 403)
   assert.equal(resp.json.ok, false)
   assert.equal(resp.json.error, 'host admission unavailable')
   assert.equal('plugin' in resp.json, false, 'the business handler payload must not leak past the guard')
-  dispose()
-})
-
-test('web router: admission pass-through reaches the business handler', async () => {
-  const ws = fakeWebServer()
-  let rejectionSeen = null
-  const ctx = fakeContext(ws, {
-    connection: {
-      requestRejection: (req) => {
-        rejectionSeen = req
-        return undefined
-      },
-    },
-  })
-  const dispose = setupWebRoutes(ctx, { enabled: true, model: 'gemini-3.8-flash' })
-  const route = ws.routes.get('/plugins/agy-cli/status')
-  assert.ok(route)
-
-  const req = fakeRequest('GET', '/plugins/agy-cli/status')
-  const resp = fakeResponse()
-  await new Promise((resolve) => {
-    resp.res.on('finish', resolve)
-    route.handler(req, resp.res)
-  })
-
-  assert.equal(rejectionSeen, req, 'the admission hook must receive the incoming request')
-  assert.equal(resp.status, 200, 'an admitted request must reach the handler unchanged')
-  assert.equal(resp.json.plugin, 'dsh-agy-cli')
   dispose()
 })
 

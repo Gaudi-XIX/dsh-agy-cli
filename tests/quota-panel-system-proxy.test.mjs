@@ -128,9 +128,12 @@ function fakeWebServer() {
   }
 }
 
-// Admission passes here, mirroring the host web profile where the routes mount.
+// Minimal DSH 0.3 `connection` shape: mounted, with `admit`/`authentication`
+// and without the removed 0.2 `requestRejection()`.
 function fakeContext(webServer) {
-  const services = { connection: { requestRejection: () => undefined } }
+  const services = {
+    connection: { admit: () => ({ rejection: 401 }), authentication: { authenticate: () => ({ rejection: 401 }) } },
+  }
   return {
     ...services,
     get(name) {

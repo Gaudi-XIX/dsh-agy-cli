@@ -714,38 +714,31 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
       const d = webServer.register({
         kind: 'exact',
         path,
+        // DSH 0.3 carriers gate every route behind host authentication by
+        // default (`auth: 'required'`): the cookie plus Host and Origin fences
+        // are answered before this handler runs. Stating it explicitly keeps
+        // that dependency visible at the registration site instead of relying
+        // on a default a future carrier could change.
+        auth: 'required',
         handler: async (req, res) => {
-          // The panel routes answer with account identity and drive quota
-          // fetches; the host admission service (browser cookie plus Host and
-          // Origin fences) decides before any handler runs.
+          // The host carrier already refused unauthenticated, cross-site and
+          // hostile-Origin requests before this handler ran (`auth: 'required'`
+          // above). DSH 0.3's `connection` service no longer exposes
+          // `requestRejection()` — it offers `admit()` / `authentication` — so
+          // the old in-handler self-check only threw and turned every panel
+          // route into a self-inflicted 403. Admission itself is the carrier's
+          // job now; this handler calls no admission method of its own.
+          //
+          // The two local backstops below are unchanged in strength: a
+          // non-loopback peer is refused, and a profile that does not mount
+          // `connection` still fails closed rather than serving the panel on
+          // the loopback fence alone.
           if (!isLoopback(req.socket?.remoteAddress)) {
             sendJson(res, 403, { ok: false, error: 'loopback only' })
             return
           }
-          // No connection service = fail closed. Falling back to loopback-only
-          // would keep the cross-site hole open in profiles without it.
-          let unavailable = false
-          let rejection: 401 | 403 | undefined
-          try {
-            const connection: unknown = ctx.get('connection')
-            if (!connection) {
-              unavailable = true
-            } else {
-              rejection = (connection as { requestRejection(request: { readonly headers: IncomingMessage['headers'] }): 401 | 403 | undefined }).requestRejection(req)
-            }
-          } catch {
-            unavailable = true
-          }
-          if (unavailable) {
+          if (!ctx.get('connection')) {
             sendJson(res, 403, { ok: false, error: 'host admission unavailable' })
-            return
-          }
-          if (rejection === 401) {
-            sendJson(res, 401, { ok: false, error: 'unauthorized' })
-            return
-          }
-          if (rejection === 403) {
-            sendJson(res, 403, { ok: false, error: 'forbidden' })
             return
           }
           await handler(req, res)

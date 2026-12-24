@@ -77,11 +77,19 @@ function fakeWebServer() {
   }
 }
 
-// Default fake connection: admission passes (requestRejection -> undefined),
-// mirroring the host web profile where the service is mounted.
+// Minimal DSH 0.3 `connection` shape. The panel router only checks that the
+// service is mounted (carrier admission is the carrier's job) and never calls
+// the removed 0.2 `requestRejection()`, so this stub is deliberately small.
+function dsh03Connection() {
+  return {
+    admit: () => ({ rejection: 401 }),
+    authentication: { authenticate: () => ({ rejection: 401 }) },
+  }
+}
+
 function fakeContext(webServer, extra = {}) {
   const services = {
-    connection: { requestRejection: () => undefined },
+    connection: dsh03Connection(),
     ...extra,
   }
   return {

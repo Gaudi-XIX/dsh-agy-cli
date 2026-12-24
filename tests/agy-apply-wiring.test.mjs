@@ -90,7 +90,9 @@ function fakeContext({ webServer, tools = fakeTools() }) {
     agents: undefined,
     sessions: { get: () => undefined },
     attachments: undefined,
-    connection: { requestRejection: () => undefined },
+    // DSH 0.3 mount shape: the panel routes require the service to be present
+    // but never call the removed 0.2 `requestRejection()`.
+    connection: { admit: () => ({ rejection: 401 }), authentication: { authenticate: () => ({ rejection: 401 }) } },
   }
   const ctx = {
     root: {},
