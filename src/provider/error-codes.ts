@@ -17,6 +17,13 @@ export const DSH_WORKSPACE_MISMATCH_CODE = 'DSH_WORKSPACE_MISMATCH' as const
 export const DSH_SANDBOX_UNAVAILABLE_CODE = 'DSH_SANDBOX_UNAVAILABLE' as const
 export const DSH_PERMISSION_UNAVAILABLE_CODE = 'DSH_PERMISSION_UNAVAILABLE' as const
 export const DSH_APPROVAL_UNAVAILABLE_CODE = 'DSH_APPROVAL_UNAVAILABLE' as const
+/**
+ * AGY's session started, but its short MCP preload window expired without the
+ * DSH tools being listed, and the retry budget ran out before a re-attach
+ * succeeded. The prompt is never sent in this state: a DSH-owned turn without
+ * the bridge has no working file or shell tools. Callers may retry safely.
+ */
+export const MCP_PRELOAD_TIMEOUT_CODE = 'MCP_PRELOAD_TIMEOUT' as const
 
 export type ModelDiscoveryErrorCode =
   | typeof MODEL_DISCOVERY_FAILED_CODE

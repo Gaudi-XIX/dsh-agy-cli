@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_SINGLE_TOOL_RESULT_BYTES,
 } from './prompt-budget.js'
 import { splitModelEffort } from '../agy/effort.js'
+import { MCP_PRELOAD_TIMEOUT_CODE } from './error-codes.js'
 
 export interface Config {
   /** Keep the bundle inert until explicitly enabled. */
@@ -182,12 +183,15 @@ export type PersistentFallbackMode = 'never' | 'before-accept'
 // request is wrong, so one more attempt genuinely fixes it. AGY_INPUT_TOO_LARGE
 // is deliberately absent: a frame above the configured limit never shrinks on
 // its own, and retrying it only burns quota.
+// MCP_PRELOAD_TIMEOUT fires before session/prompt is sent: no model turn has
+// run, so one more caller retry only repeats the local AGY/MCP attach.
 export const AGY_RETRYABLE_CODES = [
   'EMPTY_RESPONSE',
   'RATE_LIMIT',
   'SERVER',
   'TIMEOUT',
   'TRANSPORT',
+  MCP_PRELOAD_TIMEOUT_CODE,
   'AGY_INPUT_FAILED',
   'AGY_SPAWN_FAILED',
 ] as const

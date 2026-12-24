@@ -78,6 +78,9 @@ test('Config accepts only bounded transient retry policy overrides', () => {
   )
   assert.ok(AGY_RETRYABLE_CODES.includes('AGY_INPUT_FAILED'))
   assert.ok(AGY_RETRYABLE_CODES.includes('AGY_SPAWN_FAILED'))
+  // The preload failure fires before session/prompt, so a caller retry repeats
+  // only the local attach and never burns a model turn without tools.
+  assert.ok(AGY_RETRYABLE_CODES.includes('MCP_PRELOAD_TIMEOUT'))
   // AGY_INPUT_TOO_LARGE is intentionally not retryable: an oversized frame never
   // shrinks between attempts, so a retry only burns quota.
   assert.ok(!AGY_RETRYABLE_CODES.includes('AGY_INPUT_TOO_LARGE'))

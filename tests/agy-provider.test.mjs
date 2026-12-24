@@ -145,6 +145,9 @@ test('AgyAdapter exposes the DSH default bounded retry policy', () => {
       'SERVER',
       'TIMEOUT',
       'TRANSPORT',
+      // Fires before session/prompt: a caller retry repeats only the local
+      // AGY/MCP attach and never sends a tool-less model turn.
+      'MCP_PRELOAD_TIMEOUT',
       // Added 2026-10-13: AGY can die during its own startup eligibility check
       // (loadCodeAssist EOF through the local proxy) before it reads our stdin,
       // which is transient and worth one more attempt.

@@ -174,21 +174,63 @@ test('a settled first attachment is not re-sent', async () => {
   assert.deepEqual(reports.map(report => [report.attempt, report.settled]), [[1, true]])
 })
 
-test('an unsettled preload stops retrying at the attempt cap and still runs the prompt', async () => {
+test('retries are paced by the time budget and may exceed three attempts before settling', async () => {
   const reports = []
-  const { result, history } = await historyOf({
+  const { history } = await historyOf({
+    mcpAttempt: attempt => ({
+      servers: [taggedDescriptor(`tag-${attempt}`)],
+      settled: () => attempt >= 4,
+    }),
+    mcpPreloadTimeoutMs: 3_000,
+    onMcpPreloadAttempt: report => reports.push(report),
+  })
+  assert.deepEqual(history.map(entry => entry.method), ['session/new', 'session/resume', 'session/resume', 'session/resume'])
+  assert.deepEqual(history.map(entry => entry.servers[0].headers[1].value), ['tag-1', 'tag-2', 'tag-3', 'tag-4'])
+  assert.deepEqual(
+    reports.map(report => [report.attempt, report.settled]),
+    [[1, false], [2, false], [3, false], [4, true]],
+  )
+})
+
+test('an unsettled preload fails with a retryable error before the prompt is sent', async () => {
+  const updates = []
+  const reports = []
+  const turn = turnFor('echo-mcp-history')({
+    prompt: 'hello',
     mcpAttempt: attempt => ({
       servers: [taggedDescriptor(`tag-${attempt}`)],
       settled: () => false,
     }),
-    maxMcpPreloadAttempts: 3,
+    mcpPreloadTimeoutMs: 600,
     onMcpPreloadAttempt: report => reports.push(report),
+    onUpdate: update => updates.push(update),
   })
-  assert.equal(result.stopReason, 'end_turn')
-  assert.deepEqual(history.map(entry => entry.method), ['session/new', 'session/resume', 'session/resume'])
-  assert.deepEqual(history.map(entry => entry.servers[0].headers[1].value), ['tag-1', 'tag-2', 'tag-3'])
-  assert.deepEqual(
-    reports.map(report => [report.attempt, report.settled]),
-    [[1, false], [2, false], [3, false]],
+  await assert.rejects(turn, error => (
+    error.code === 'MCP_PRELOAD_TIMEOUT'
+    && /did not mount the DSH MCP tools/.test(error.message)
+    && /prompt was not sent/.test(error.message)
+  ))
+  assert.equal(updates.length, 0, 'no session/prompt was issued, so no model output arrived')
+  assert.ok(reports.length >= 2, 'it kept re-attaching while the budget allowed instead of stopping at a fixed small count')
+  assert.equal(reports.every(report => report.settled === false), true)
+})
+
+test('cancelling the request stops preload retries with ABORTED and sends no prompt', async () => {
+  const controller = new AbortController()
+  const updates = []
+  setTimeout(() => controller.abort(), 60)
+  await assert.rejects(
+    turnFor('echo-mcp-history')({
+      prompt: 'hello',
+      signal: controller.signal,
+      mcpAttempt: attempt => ({
+        servers: [taggedDescriptor(`tag-${attempt}`)],
+        settled: () => false,
+      }),
+      mcpPreloadTimeoutMs: 5_000,
+      onUpdate: update => updates.push(update),
+    }),
+    error => error.code === 'ABORTED',
   )
+  assert.equal(updates.length, 0)
 })

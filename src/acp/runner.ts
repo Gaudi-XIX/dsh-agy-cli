@@ -2,6 +2,12 @@ import { AcpClient, AcpClientError } from './client.js'
 import { AcpSession, type AcpContentBlock, type AcpSessionUpdate, type AcpPromptResult } from './session.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { IdleControlBinding } from '../agy/idle-gate.js'
+import { MCP_PRELOAD_TIMEOUT_CODE } from '../provider/error-codes.js'
+
+/** Default wall-clock budget for getting a verified `tools/list` before the prompt is sent. */
+export const DEFAULT_MCP_PRELOAD_TIMEOUT_MS = 60_000
+const MCP_PRELOAD_RETRY_INITIAL_DELAY_MS = 100
+const MCP_PRELOAD_RETRY_MAX_DELAY_MS = 2_000
 
 /**
  * One ACP turn, as the provider drives it: the caller hands over the prompt and
@@ -28,8 +34,14 @@ export interface AcpTurnRequest {
   mcpAttempt?: (attempt: number) => AcpMcpAttempt | undefined
   /** Observes each preload verification result (diagnostics only). */
   onMcpPreloadAttempt?: (report: AcpMcpPreloadReport) => void
-  /** Total attachments including the first one. Defaults to 3, clamped to 1..5. */
-  maxMcpPreloadAttempts?: number
+  /**
+   * Wall-clock budget for getting a verified `tools/list` before the prompt is
+   * sent. Defaults to 60 s; a positive `timeoutMs` caps it further. Retries
+   * are paced by this deadline, not by a fixed attempt count. If the budget
+   * expires or `signal` aborts, the turn fails with MCP_PRELOAD_TIMEOUT /
+   * ABORTED and session/prompt is never sent.
+   */
+  mcpPreloadTimeoutMs?: number | undefined
   /** AGY metadata carried on both `session/new` and `session/resume`. */
   _meta?: Record<string, unknown> | undefined
   /** Observes every ACP tool-approval decision made for this turn. */
@@ -121,6 +133,7 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
           : undefined
       }
       const created = request.conversation === undefined
+      const preloadStartedAt = Date.now()
       let attachment = mcpAt(1)
       const resolved = created
         ? await session.newSession({
@@ -141,42 +154,70 @@ export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
         })
       request.onSession?.(resolved.sessionId)
       if (attachment?.settled !== undefined) {
-        const maxAttempts = Math.max(1, Math.min(5, request.maxMcpPreloadAttempts ?? 3))
+        const configuredBudget = Math.max(0, request.mcpPreloadTimeoutMs ?? DEFAULT_MCP_PRELOAD_TIMEOUT_MS)
+        const wallBudget = request.timeoutMs !== undefined && request.timeoutMs > 0
+          ? request.timeoutMs
+          : Number.POSITIVE_INFINITY
+        const budgetMs = Math.min(configuredBudget, wallBudget)
+        const deadline = preloadStartedAt + budgetMs
         // A timed-out preload leaves a late tools/list and its cancellation
         // notification queued on the event loop together with the response.
         // Let those already-arrived frames run first so a cancelled attempt
         // cannot look settled merely because its stale reply was read now.
         await settleTransportEvents()
         let settled = settleAttachment(attachment)
-        request.onMcpPreloadAttempt?.({ attempt: 1, sessionId: resolved.sessionId, settled })
-        for (let attempt = 2; !settled && attempt <= maxAttempts; attempt += 1) {
-          const next = mcpAt(attempt)
-          if (next?.settled === undefined) break
+        let attempts = 1
+        let lastError: string | undefined
+        let retryDelayMs = MCP_PRELOAD_RETRY_INITIAL_DELAY_MS
+        request.onMcpPreloadAttempt?.({ attempt: attempts, sessionId: resolved.sessionId, settled })
+        while (!settled) {
+          if (signalAborted(request.signal)) {
+            throw new LlmError('AGY request was cancelled', 'ABORTED')
+          }
+          if (Date.now() >= deadline) {
+            throw preloadFailure(attempts, budgetMs, lastError)
+          }
+          // Space out fast failures; a real timeout already consumed seconds.
+          await waitForRetry(Math.min(retryDelayMs, Math.max(0, deadline - Date.now())), request.signal)
+          retryDelayMs = Math.min(MCP_PRELOAD_RETRY_MAX_DELAY_MS, retryDelayMs * 2)
+          if (signalAborted(request.signal)) {
+            throw new LlmError('AGY request was cancelled', 'ABORTED')
+          }
+          if (Date.now() >= deadline) continue
+          attempts += 1
+          const next = mcpAt(attempts)
+          if (next?.settled === undefined) {
+            throw preloadFailure(attempts - 1, budgetMs, 'the MCP attempt factory produced no verifiable attachment')
+          }
           try {
             // Same AGY session, fresh descriptor: AGY reconnects the MCP
             // client and repeats server/discover -> initialize -> tools/list.
-            await session.resume({
+            await raceAbort(session.resume({
               sessionId: resolved.sessionId,
               cwd,
               mcpServers: [...next.servers],
               ...(request.onPermissionDecision === undefined ? {} : { onPermissionDecision: request.onPermissionDecision }),
               ...(request._meta === undefined ? {} : { _meta: request._meta }),
-            })
+            }), request.signal)
             await settleTransportEvents()
+            attachment = next
+            settled = settleAttachment(next)
+            lastError = undefined
+            request.onMcpPreloadAttempt?.({ attempt: attempts, sessionId: resolved.sessionId, settled })
           } catch (error) {
-            // The original session is still valid; proceed degraded rather
-            // than failing the whole turn because a retry could not be sent.
+            if (signalAborted(request.signal) || (error instanceof LlmError && error.code === 'ABORTED')) {
+              throw new LlmError('AGY request was cancelled', 'ABORTED')
+            }
+            // A failed re-attach is just another unsettled attempt; keep going
+            // until the shared deadline instead of counting a fixed number.
+            lastError = error instanceof Error ? error.message : String(error)
             request.onMcpPreloadAttempt?.({
-              attempt,
+              attempt: attempts,
               sessionId: resolved.sessionId,
               settled: false,
-              error: error instanceof Error ? error.message : String(error),
+              error: lastError,
             })
-            break
           }
-          attachment = next
-          settled = settleAttachment(next)
-          request.onMcpPreloadAttempt?.({ attempt, sessionId: resolved.sessionId, settled })
         }
       }
       await applyConfig(session, request)
@@ -224,6 +265,60 @@ function settleAttachment(attachment: AcpMcpAttempt): boolean {
 /** Give already-arrived ACP/MCP frames (notably a preload cancellation) a poll cycle to land. */
 function settleTransportEvents(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 20))
+}
+
+/**
+ * No working tool bridge means no usable DSH-owned turn: fail before
+ * session/prompt and let the caller retry instead of burning a model call.
+ */
+function preloadFailure(attempts: number, budgetMs: number, lastError: string | undefined): LlmError {
+  const detail = lastError === undefined ? '' : `; last error: ${lastError}`
+  return new LlmError(
+    `AGY session did not mount the DSH MCP tools within ${budgetMs} ms after ${attempts} attachment attempt(s)${detail}; the prompt was not sent`,
+    MCP_PRELOAD_TIMEOUT_CODE,
+  )
+}
+
+function waitForRetry(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms <= 0 || signalAborted(signal)) return Promise.resolve()
+  return new Promise(resolve => {
+    let timer: ReturnType<typeof setTimeout>
+    const done = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** Read through a call so a check before an await does not freeze the narrowing of `aborted`. */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
+/** Reject promptly on cancellation; the abandoned resume still settles inside the client and is closed in finally. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise
+  if (signal.aborted) {
+    promise.catch(() => undefined)
+    return Promise.reject(new LlmError('AGY request was cancelled', 'ABORTED'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      cleanup()
+      reject(new LlmError('AGY request was cancelled', 'ABORTED'))
+    }
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { cleanup(); resolve(value) },
+      error => { cleanup(); reject(error) },
+    )
+  })
 }
 
 /**
