@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -202,6 +202,38 @@ test('the watchdog fires well before the 15s AGY hook timeout and the script nev
     assert.match(script, /const WATCHDOG_MS = 5000/)
     assert.ok(NATIVE_READ_GATE_WATCHDOG_MS < NATIVE_READ_GATE_HOOKS_TIMEOUT_SECONDS * 1000, 'watchdog must be under the 15s hook timeout')
     assert.equal(/decision: 'allow'|"decision":"allow"/.test(script), false, 'the script must never be able to emit allow')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the watchdog answers force_ask and exits 0 when stdin never closes', { timeout: 10000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'native-read-gate-open-stdin-'))
+  try {
+    const scriptPath = scriptPathOf(dir)
+    const env = { ...process.env, [NATIVE_READ_GATE_ENV]: JSON.stringify([join(dir, 'mcp')]) }
+    const startedAt = Date.now()
+    const child = spawn(process.execPath, [scriptPath], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    // Keep stdin open: write a partial frame and never end() it, so only the
+    // in-script watchdog can settle the call. AGY itself never closes stdin
+    // before a decision, and the hook must not hang to its 15s timeout.
+    child.stdin.write('{"toolCall":{"name":"read_file","args":')
+    const outcome = await new Promise((resolve, reject) => {
+      let stdout = ''
+      let stderr = ''
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdout.on('data', chunk => { stdout += chunk })
+      child.stderr.on('data', chunk => { stderr += chunk })
+      child.on('error', reject)
+      child.on('close', code => resolve({ code, stdout, stderr, elapsedMs: Date.now() - startedAt }))
+    })
+    const lines = outcome.stdout.split(/\r?\n/).filter(line => line.trim().length > 0)
+    assert.equal(outcome.code, 0, `hook must exit 0, got ${outcome.code}: ${outcome.stderr}`)
+    assert.equal(lines.length, 1, `hook must print exactly one JSON line, got: ${outcome.stdout}`)
+    assert.equal(JSON.parse(lines[0]).decision, 'force_ask')
+    assert.ok(outcome.elapsedMs >= 4000, `watchdog must wait roughly its 5s budget, fired after ${outcome.elapsedMs}ms`)
+    assert.ok(outcome.elapsedMs < 10000, `watchdog must fire well under the 10s test timeout, took ${outcome.elapsedMs}ms`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

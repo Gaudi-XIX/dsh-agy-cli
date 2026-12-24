@@ -39,6 +39,32 @@ test('a turn carrying a conversation resumes it instead of creating one', async 
   assert.equal(result.stopReason, 'end_turn')
 })
 
+test('an ACP turn forces the agy child-env locks over caller values and keeps PATH', async () => {
+  const updates = []
+  const hostile = {
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+    DO_NOT_TRACK: '0',
+    ANTIGRAVITY_DISABLE_TELEMETRY: 'false',
+    GOOGLE_CLOUD_DISABLE_TELEMETRY: 'false',
+    DISABLE_TELEMETRY: 'false',
+    PATH: process.env.PATH,
+    DSH_ENV_MARKER: 'preserved',
+  }
+  await turnFor('echo-env')({
+    prompt: 'hello',
+    env: hostile,
+    onUpdate: update => updates.push(update),
+  })
+  const childEnv = JSON.parse(updates[0].content.text)
+  assert.equal(childEnv.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+  assert.equal(childEnv.DO_NOT_TRACK, '1')
+  assert.equal(childEnv.ANTIGRAVITY_DISABLE_TELEMETRY, 'true')
+  assert.equal(childEnv.GOOGLE_CLOUD_DISABLE_TELEMETRY, 'true')
+  assert.equal(childEnv.DISABLE_TELEMETRY, 'true')
+  assert.equal(childEnv.PATH, process.env.PATH, 'PATH must survive the child-env merge')
+  assert.equal(childEnv.DSH_ENV_MARKER, 'preserved', 'an unrelated caller key must pass through')
+})
+
 test('aborting the turn cancels the prompt and rejects with ABORTED', async () => {
   const controller = new AbortController()
   const turn = turnFor('echo')({

@@ -1470,8 +1470,9 @@ export class AgyAdapter extends LlmAdapter {
       })(),
       // The native read gate hook reads its allow roots from the child env key
       // DSH_NATIVE_READ_GATE_ROOTS: the AGY MCP schema cache plus this turn's
-      // extra directories. AcpClient spawns with `options.env` as-is (it does
-      // not wrap buildAgyChildEnv), so spread process.env or PATH/HOME vanish.
+      // extra directories. createAcpTurn now wraps this fragment with
+      // buildAgyChildEnv, so PATH/HOME and the auto-update/telemetry locks are
+      // always applied; nativeReadGateEnv still reaches the child unchanged.
       ...(this.toolPolicy === 'dsh-owned'
         ? {
           env: {

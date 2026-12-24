@@ -64,6 +64,8 @@ async function runTurn(id, params) {
             ? JSON.stringify(mcpHistory)
           : mode === 'echo-meta'
             ? JSON.stringify(announcedMeta)
+          : mode === 'echo-env'
+            ? JSON.stringify(process.env)
             : 'hello ',
       },
     },

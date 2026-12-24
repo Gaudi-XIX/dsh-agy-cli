@@ -2,6 +2,7 @@ import { AcpClient, AcpClientError } from './client.js'
 import { AcpSession, type AcpContentBlock, type AcpSessionUpdate, type AcpPromptResult } from './session.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { IdleControlBinding } from '../agy/idle-gate.js'
+import { buildAgyChildEnv } from '../agy/child-env.js'
 import { MCP_PRELOAD_TIMEOUT_CODE } from '../provider/error-codes.js'
 
 /** Default wall-clock budget for getting a verified `tools/list` before the prompt is sent. */
@@ -110,12 +111,16 @@ const CANCELLED_STOP_REASONS = new Set(['cancelled', 'canceled'])
 export function createAcpTurn(factory: AcpTurnFactoryOptions): AcpTurn {
   return async function acpTurn(request: AcpTurnRequest): Promise<AcpTurnResult> {
     const cwd = request.cwd ?? factory.cwd
-    const env = request.env ?? factory.env
+    // Route every ACP turn through the single-source agy child env: without it
+    // the child keeps the auto-updater and Clearcut telemetry live, and PATH/HOME
+    // would vanish whenever a caller pins `env`. Caller values merge first so the
+    // AGY_CHILD_ENV locks still win last.
+    const env = buildAgyChildEnv(process.env, request.env ?? factory.env)
     const client = new AcpClient({
       executable: factory.executable,
       ...(factory.args === undefined ? {} : { args: factory.args }),
       ...(cwd === undefined ? {} : { cwd }),
-      ...(env === undefined ? {} : { env }),
+      env,
       ...(factory.platform === undefined ? {} : { platform: factory.platform }),
       ...(factory.arch === undefined ? {} : { arch: factory.arch }),
       ...(factory.noConsole === undefined ? {} : { noConsole: factory.noConsole }),
