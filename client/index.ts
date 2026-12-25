@@ -102,6 +102,10 @@ interface ToastNotice {
 
 const base = win.location?.origin ?? '';
 
+// /status awaits up to 12 s for quota plus the model discovery budget; a 5 s
+// client cutoff made cold opens report failure while manual refresh succeeded.
+const STATUS_TIMEOUT_MS = 30_000;
+
 // Module-level cache for instant remount rendering
 let statusCache: StatusPayload | null = null;
 
@@ -111,7 +115,7 @@ async function getStatus(): Promise<StatusPayload | null> {
 		// (undici/browser defaults can park far longer than one poll period).
 		const init: Record<string, unknown> = {};
 		if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { timeout?: unknown }).timeout === 'function') {
-			init.signal = (AbortSignal as { timeout: (ms: number) => unknown }).timeout(5000);
+			init.signal = (AbortSignal as { timeout: (ms: number) => unknown }).timeout(STATUS_TIMEOUT_MS);
 		}
 		const res = await win.fetch?.(base + '/plugins/agy-cli/status', init);
 		if (!res || !res.ok) return null;

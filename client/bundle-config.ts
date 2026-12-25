@@ -81,6 +81,7 @@ export const ROW_SLOT_KEY = 'dsh-agy-cli#dsh-agy-cli';
 // ---- plugin status (quota block) -------------------------------------------
 
 interface FamilyQuota {
+	updatedAt?: number;
 	remainingFraction?: number;
 	resetTime?: string;
 	weeklyFraction?: number;
@@ -95,20 +96,25 @@ interface QuotaAccount {
 
 interface AgyStatusPayload {
 	defaultModel?: string;
-	quotaError?: 'unauthorized' | 'network' | null;
+	quotaError?: 'unauthorized' | 'forbidden' | 'network' | 'timeout' | null;
+	auth?: { message?: string };
 	pool?: { accounts?: QuotaAccount[] };
 }
 
 const STATUS_ENDPOINT = '/plugins/agy-cli/status';
 const REFRESH_ENDPOINT = '/plugins/agy-cli/pool/refresh-quota';
 const base = win.location?.origin ?? '';
+// The server's /status path waits up to 12 s for quota alone plus the model
+// discovery budget. The old 5 s client cutoff aborted a cold open with
+// "读不到额度状态" while the refresh button (no cutoff) succeeded.
+const STATUS_TIMEOUT_MS = 30_000;
 
 /** Same bounded read as client/index.ts getStatus(): a hung request must never pin the card in "loading". */
-async function readStatus(): Promise<AgyStatusPayload | null> {
+async function readStatus(timeoutMs = STATUS_TIMEOUT_MS): Promise<AgyStatusPayload | null> {
 	try {
 		const init: Record<string, unknown> = {};
 		if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { timeout?: unknown }).timeout === 'function') {
-			init.signal = (AbortSignal as { timeout: (ms: number) => unknown }).timeout(5000);
+			init.signal = (AbortSignal as { timeout: (ms: number) => unknown }).timeout(timeoutMs);
 		}
 		const res = await win.fetch?.(base + STATUS_ENDPOINT, init);
 		if (!res || !res.ok) return null;
@@ -334,36 +340,63 @@ function QuotaSection(props: { t: Translate }): unknown {
 	const [busy, setBusy] = React.useState(false);
 	const [failure, setFailure] = React.useState('');
 	const [refreshedAt, setRefreshedAt] = React.useState<number | null>(null);
+	const [elapsed, setElapsed] = React.useState(0);
 	const alive = React.useRef(true);
+	const seq = React.useRef(0);
+
+	const sync = async (force: boolean): Promise<void> => {
+		const run = ++seq.current;
+		setBusy(true);
+		setFailure('');
+		try {
+			if (force) {
+				const result = await postJson(REFRESH_ENDPOINT, {});
+				if (!alive.current || run !== seq.current) return;
+				if (result === null || result.ok === false) {
+					setFailure(t('bundle.quota.refreshFailed'));
+					return;
+				}
+			}
+			let payload = await readStatus();
+			if (!alive.current || run !== seq.current) return;
+			// A cold /status can miss even the widened deadline. Fall back to
+			// the same forced-refresh path the button uses before declaring
+			// the quota unreadable.
+			if (payload === null && !force) {
+				const result = await postJson(REFRESH_ENDPOINT, {});
+				if (!alive.current || run !== seq.current) return;
+				if (result === null || result.ok === false) {
+					setFailure(t('bundle.quota.refreshFailed'));
+					return;
+				}
+				payload = await readStatus();
+				if (!alive.current || run !== seq.current) return;
+			}
+			if (payload === null) setFailure(t('bundle.quota.unavailable'));
+			else { setStatus(payload); setRefreshedAt(Date.now()); }
+		} finally {
+			if (alive.current && run === seq.current) {
+				setLoading(false);
+				setBusy(false);
+			}
+		}
+	};
 
 	React.useEffect(() => {
 		alive.current = true;
-		void (async () => {
-			const payload = await readStatus();
-			if (!alive.current) return;
-			if (payload === null) setFailure(t('bundle.quota.unavailable'));
-			else { setStatus(payload); setRefreshedAt(Date.now()); }
-			setLoading(false);
-		})();
+		void sync(false);
 		return () => { alive.current = false; };
 	}, []);
 
-	const refresh = async (): Promise<void> => {
-		setBusy(true);
-		setFailure('');
-		const result = await postJson(REFRESH_ENDPOINT, {});
-		if (result === null || result.ok === false) {
-			if (!alive.current) return;
-			setBusy(false);
-			setFailure(t('bundle.quota.refreshFailed'));
-			return;
-		}
-		const payload = await readStatus();
-		if (!alive.current) return;
-		if (payload === null) setFailure(t('bundle.quota.unavailable'));
-		else { setStatus(payload); setRefreshedAt(Date.now()); }
-		setBusy(false);
-	};
+	React.useEffect(() => {
+		if (!loading && !busy) return;
+		const started = Date.now();
+		setElapsed(0);
+		const timer = (globalThis as any).setInterval(() => {
+			if (alive.current) setElapsed(Math.floor((Date.now() - started) / 1000));
+		}, 1000);
+		return () => { (globalThis as any).clearInterval(timer); };
+	}, [loading, busy]);
 
 	const account = status?.pool?.accounts?.[0];
 	const family = pickQuotaFamily(account, status?.defaultModel);
@@ -371,6 +404,16 @@ function QuotaSection(props: { t: Translate }): unknown {
 	const pct5h = percentOf(info?.remainingFraction);
 	const pctWeekly = percentOf(info?.weeklyFraction);
 	const expired = status?.quotaError === 'unauthorized';
+	const quotaFailed = status?.quotaError !== undefined && status?.quotaError !== null;
+	const hasQuota = pct5h >= 0 || pctWeekly >= 0;
+	const syncing = loading || busy;
+	const syncNote = syncing
+		? h('p', { style: S.note, role: 'status' }, t('bundle.quota.syncing', { seconds: elapsed }))
+		: null;
+	const quotaFootTime = info?.updatedAt ?? refreshedAt;
+	const quotaErrorText = (quotaFailed && typeof status?.auth?.message === 'string' && status.auth.message !== '')
+		? status.auth.message
+		: t('bundle.quota.refreshFailed');
 	const accountText = account === undefined
 		? t('bundle.quota.noAccount')
 		: (typeof account.alias === 'string' && account.alias.trim() !== ''
@@ -378,20 +421,24 @@ function QuotaSection(props: { t: Translate }): unknown {
 			: (typeof account.email === 'string' && account.email.trim() !== '' ? account.email : t('bundle.quota.noAccount')));
 
 	let body: unknown;
-	if (loading) {
-		body = h('p', { style: S.note, role: 'status' }, t('bundle.loading'));
-	} else if (failure !== '') {
+	if (failure !== '') {
 		body = h('p', { style: S.failed, role: 'alert' }, failure);
 	} else if (status === null) {
-		body = h('p', { style: S.note }, t('bundle.quota.unavailable'));
+		body = syncing
+			? syncNote
+			: h('p', { style: S.note }, t('bundle.quota.unavailable'));
 	} else if (expired) {
 		body = h('p', { style: S.note }, t('bundle.quota.expired'));
+	} else if (quotaFailed && !hasQuota) {
+		body = h('p', { style: S.failed, role: 'alert' }, quotaErrorText);
 	} else {
 		body = h('div', { style: S.quotaBlock },
+			quotaFailed ? h('p', { style: S.failed, role: 'alert' }, quotaErrorText) : null,
+			syncNote,
 			h('span', { style: S.quotaAccount }, accountText),
 			h(QuotaLine, { t, label: t('bundle.quota.fiveHour'), percent: pct5h, resetAt: info?.resetTime }),
 			h(QuotaLine, { t, label: t('bundle.quota.weekly'), percent: pctWeekly, resetAt: info?.weeklyResetTime }),
-			h('p', { style: S.quotaFoot }, t('bundle.quota.lastRefreshed', { time: refreshedAt === null ? t('bundle.quota.never') : clockText(refreshedAt) })),
+			h('p', { style: S.quotaFoot }, t('bundle.quota.lastRefreshed', { time: quotaFootTime === null || quotaFootTime === undefined ? t('bundle.quota.never') : clockText(quotaFootTime) })),
 		);
 	}
 
@@ -402,7 +449,7 @@ function QuotaSection(props: { t: Translate }): unknown {
 				type: 'button',
 				style: busy ? { ...S.refresh, ...S.resetDisabled } : S.refresh,
 				disabled: busy,
-				onClick: () => { void refresh(); },
+				onClick: () => { void sync(true); },
 			}, busy ? t('bundle.quota.refreshing') : t('bundle.quota.refresh')),
 		),
 		body,
@@ -652,7 +699,4 @@ export function installBundleConfig(ctx: any): void {
 		registerSlot(ctx, 'plugins.row.config', ROW_SLOT_KEY, Component);
 	});
 }
-
-
-
 
