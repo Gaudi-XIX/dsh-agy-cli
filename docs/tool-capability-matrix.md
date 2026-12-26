@@ -1,5 +1,7 @@
 # 工具能力矩阵（0.6 legacy / 0.7 DSH-owned）
 
+> **现状提示（2026-12-27）**：0.6/0.7 两节与末尾 0.6 预设表是历史决策留痕。现役传输为 ACP（0.20.0）；当前工具边界见下文「dsh-owned 隔离机制（默认 Agent + ACP 权限应答器）」「dsh-owned 内置工具收敛与 DSH 工具一级直挂（`_meta.antigravity`）」两节与仓根 [README.md](../README.md)。
+
 ## 0.6.x legacy 决策
 
 V1 采用 **AGY 自治 Agent + DSH 文本外壳**：

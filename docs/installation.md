@@ -1,5 +1,7 @@
 # 安装与使用（0.10.0）
 
+> **现状提示（2026-12-27）**：本文写于 0.10.0，只作历史安装记录保留。`transport`、`agent: deepseek-proxy`、`visibleModels`、`--disable-slash-commands`、DSH 0.2 基线等已被 0.20.0 的 ACP 传输与 `dsh-owned` 默认 Agent 取代；现行安装、配置与失败边界以仓根 [README.md](../README.md) 为准。
+
 ## 凭据自动续期（0.10.x 起默认开启）
 
 AGY 的 Google 凭据存放在 Windows 凭据管理器 `gemini:antigravity`（blob 内自带 `expiry` 与 `expires_in`）。凭据过期后额度接口一律返回 401，面板只剩一条过期横幅——账号本身没问题，只是没人触发过 agy。
