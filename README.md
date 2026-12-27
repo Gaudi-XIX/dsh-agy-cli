@@ -17,7 +17,7 @@
 
 ---
 
-## 今天是什么（0.21.0，ACP 传输）
+## 今天是什么（0.21.1，ACP 传输）
 
 0.20.0 把传输层整体换成了官方 ACP。旧的 print / stream-json 双传输、persistent worker 池，以及 0.18–0.19 那层 PreToolUse 工具门禁沙箱（`src/agy/hook-gate.ts`）已随迁移退役；下面写的都是当前源码里正在生效的路径。
 
@@ -50,7 +50,7 @@
 
 ---
 
-## 现役能力（0.21.0）
+## 现役能力（0.21.1）
 
 1. **超时阶梯终止（墙钟可选 + 空闲兜底 + 树杀）**：墙钟 `timeoutMs` 默认不挂，省略或 `0` 表示不设上限；空闲预算 `idleTimeoutMs` 默认 `1_800_000`（30 分钟无输出），每收到一行输出重新计时，`0` 关闭。命中后先关 stdin 并发送终止信号，等 `WATCHDOG_GRACEFUL_MS = 3_000` 后升级为进程树强杀（Windows `taskkill /pid <pid> /t /f`，POSIX 进程组 `SIGKILL`）。宿主代跑工具期间空闲计时暂停，工具返回后整份重计（`src/agy/process.ts`、`src/agy/idle-gate.ts`）。
 2. **历史指纹防错乱（resume 模式）**：每轮记录 DSH 历史前缀指纹，失配时三态裁决——历史被编辑 ⇒ 丢弃绑定、用完整历史重建；DSH 上下文压缩（消息数严格变小且旧尾摘要在新历史中唯一连续命中）⇒ 保留绑定、继续增量；宿主原地裁剪 tool 结果文本（消息数不降、裁剪投影哈希不变且 tool 结果文本长度严格变小）⇒ 保留绑定、继续增量；其余形态一律丢弃绑定（`src/provider/agy.ts`）。
@@ -76,7 +76,7 @@
 
 - **操作系统**：Windows（已在 Windows 10 实测；本版验证环境为 Windows 10 专业版 10.0.19045）。依赖 Windows Credential Manager、`taskkill /T` 与随包的无窗口启动器 `bin/win32-x64/agy-launcher.exe`（透传句柄启动官方 `agy.exe`，不改写目标程序）。
 - **Node.js**：`>= 20`，带 npm。
-- **DSH 宿主**：`^0.3.0-rc.2`（`engines.dsh`，即 ≥0.3.0-rc.2 且 <0.4.0-0）；peer 依赖同为 `^0.3.0-rc.2`。
+- **DSH 宿主**：`^0.3.0-rc.5`（`engines.dsh`，即 ≥0.3.0-rc.5 且 <0.4.0-0）；peer 依赖见 `package.json`。
 - **官方客户端**：本机已安装并登录 Google Antigravity CLI。插件按 `PINNED_AGY_VERSION = 1.5.28` 核对构建，用 `npm run agy:pin` 可自查（一致 exit 0／漂移 exit 1／读不到 exit 2）。
 
 ### 运行前置：`DSH_HOME`
@@ -274,7 +274,7 @@ npm run agy:pin # 校验本机 agy 版本：一致 exit 0 / 漂移 exit 1 / 读�
 | 模型发现 | 运行时由 `agy models` 动态发现（`src/agy/models.ts`），无隐藏屏蔽名单，发现即显示 |
 | 推理强度 | 强度集合由 `agy models` 动态发现，ACP 下经 `session/set_config_option` 下发；模型没有强度集时不设（`src/provider/agy.ts`） |
 | 运行平台 | 仅 Windows：依赖 Windows Credential Manager、`taskkill /T` 及无窗口启动器 |
-| 宿主版本 | DSH `^0.3.0-rc.2`（Node `>= 20`）；AGY 核对基线 1.5.28（`PINNED_AGY_VERSION`） |
+| 宿主版本 | DSH `^0.3.0-rc.5`（Node `>= 20`）；AGY 核对基线 1.5.28（`PINNED_AGY_VERSION`） |
 | 账号凭据 | 复用本机已登录官方 AGY CLI 账号配额，无需额外 API Key |
 | 开源协议 | MIT（保留原作者版权声明与完整 Git 提交历史） |
 

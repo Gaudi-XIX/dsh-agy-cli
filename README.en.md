@@ -17,7 +17,7 @@ Run your own Gemini account inside [DeepSeek Harness (DSH)](https://github.com/d
 
 ---
 
-## What it is today (0.21.0, ACP transport)
+## What it is today (0.21.1, ACP transport)
 
 0.20.0 replaced the transport layer with official ACP. The old print / stream-json transports, the persistent worker pool, and the 0.18–0.19 PreToolUse tool-gate sandbox (`src/agy/hook-gate.ts`) were retired with that migration; everything below is the path that actually runs in current source.
 
@@ -50,7 +50,7 @@ Product principle 4 lands in engineering as: **an upgrade may break things, but 
 
 ---
 
-## Live capabilities (0.21.0)
+## Live capabilities (0.21.1)
 
 1. **Tiered timeout termination (optional wall clock + idle backstop + tree kill):** wall-clock `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget `idleTimeoutMs` defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin closed and a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination (Windows `taskkill /pid <pid> /t /f`, POSIX process-group `SIGKILL`). The idle clock pauses while the host runs a tool and re-arms the full budget afterwards (`src/agy/process.ts`, `src/agy/idle-gate.ts`).
 2. **History fingerprint protection (resume mode):** each turn records a DSH history prefix fingerprint and adjudicates a mismatch three ways — history edited ⇒ drop the binding and rebuild from full history; DSH context compaction (message count strictly smaller and the old tail summary uniquely and contiguously present in the new history) ⇒ keep the binding and continue incrementally; host in-place trimming of tool result text (message count unchanged, trim projection hash unchanged, tool result text strictly shorter) ⇒ keep the binding and continue incrementally; any other shape drops the binding (`src/provider/agy.ts`).
@@ -76,7 +76,7 @@ Product principle 4 lands in engineering as: **an upgrade may break things, but 
 
 - **OS:** Windows (tested on Windows 10; this release's verification environment was Windows 10 Pro 10.0.19045). Relies on Windows Credential Manager, `taskkill /T`, and the bundled console-free launcher `bin/win32-x64/agy-launcher.exe` (starts the official `agy.exe` with inherited handles without altering the target binary).
 - **Node.js:** `>= 20` with npm.
-- **DSH host:** `^0.3.0-rc.2` (`engines.dsh`, i.e. ≥0.3.0-rc.2 and <0.4.0-0); peer dependencies are also `^0.3.0-rc.2`.
+- **DSH host:** `^0.3.0-rc.5` (`engines.dsh`, i.e. ≥0.3.0-rc.5 and <0.4.0-0); peer dependencies are listed in `package.json`.
 - **Official client:** Google Antigravity CLI installed and signed in on this machine. The build is checked against `PINNED_AGY_VERSION = 1.5.28`; `npm run agy:pin` reports 0 in sync / 1 drifted / 2 unreadable.
 
 ### Runtime prerequisite: `DSH_HOME`
@@ -274,7 +274,7 @@ npm run agy:pin # check the installed agy build: 0 in sync / 1 drifted / 2 unrea
 | Models | Discovered at runtime from `agy models` (`src/agy/models.ts`); no hidden list — discovered means shown |
 | Reasoning effort | Effort sets discovered from `agy models`; under ACP sent via `session/set_config_option`; nothing set when a model advertises none (`src/provider/agy.ts`) |
 | Platform | Windows only (Windows Credential Manager, `taskkill /T`, console-free launcher) |
-| Host version | DSH `^0.3.0-rc.2` (Node `>= 20`); AGY verified baseline 1.5.28 (`PINNED_AGY_VERSION`) |
+| Host version | DSH `^0.3.0-rc.5` (Node `>= 20`); AGY verified baseline 1.5.28 (`PINNED_AGY_VERSION`) |
 | Credentials | Uses the locally signed-in official AGY CLI quota; no API key required |
 | License | MIT (original copyright and full Git history preserved) |
 

@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url'
 // 只读盘断言：无网络、无子进程、无外部依赖。仓根按本文件位置推，不依赖进程 cwd。
 const repoRoot = fileURLToPath(new URL('../', import.meta.url))
 
-const VERSION_HEADING = /^## \[(\d+)\.(\d+)\.(\d+)\] - (\d{4})-(\d{2})-(\d{2})$/
+// 现行标题用 em dash（U+2014）：`## x.y.z — YYYY-MM-DD`；历史条目仍是旧式
+// `## [x.y.z] - YYYY-MM-DD`。两种写法产出同样顺序的捕获组，后面的断言一律不放宽。
+const LEGACY_VERSION_HEADING = /^## \[(\d+)\.(\d+)\.(\d+)\] - (\d{4})-(\d{2})-(\d{2})$/
+const EM_DASH_VERSION_HEADING = /^## (\d+)\.(\d+)\.(\d+) — (\d{4})-(\d{2})-(\d{2})$/
 const SUBSECTION_HEADING = /^### (Added|Changed|Fixed)$/
 const ENTRY_LINE = /^- /
 const SHA_ANCHOR = /对应 `([0-9a-f]{7})`(?:、`([0-9a-f]{7})`)*。$/
@@ -25,7 +28,7 @@ function parseVersionSections(text) {
   const sections = []
   let current = null
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const heading = VERSION_HEADING.exec(line)
+    const heading = LEGACY_VERSION_HEADING.exec(line) ?? EM_DASH_VERSION_HEADING.exec(line)
     if (heading) {
       current = { version: heading[1] + '.' + heading[2] + '.' + heading[3], line: index + 1, body: [] }
       sections.push(current)
