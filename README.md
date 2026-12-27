@@ -5,7 +5,7 @@
 
 在 [DSH](https://github.com/deepseek-ai/deepseek-harness) 里直接用你本机已登录的 Gemini 账号跑模型：每一轮请求由官方 Antigravity CLI 的 `agy.exe` 经官方 ACP 通道自己发出并签名，不反代、不模拟协议、不改二进制，凭据留在你本机的 Windows 凭据管理器；工具执行、权限审批和工作区沙箱仍归 DSH，每一步可见可拦；额度在面板里直接看，常用项在插件详情页里改；无输出默认 30 分钟自动收尾。走原来的套餐，不用另配 API Key。
 
-> **先看你符不符合**：本机装好并登录官方 `agy` 就能用，已在 Windows 11 实测。没有 Antigravity 账号、想多账号轮换、或要在 macOS / Linux 上跑的，这插件不做。
+> **先看你符不符合**：本机装好并登录官方 `agy` 就能用，已在 Windows 10 实测。没有 Antigravity 账号、想多账号轮换、或要在 macOS / Linux 上跑的，这插件不做。
 >
 > **账号侧和你直接用官方客户端一样**：只走官方 CLI 自己发布的 ACP 通道，插件不解析网页流量；无输出时由空闲预算收尾，显式配置墙钟时按墙钟阶梯终止，不卡死、不留孤儿进程。
 
@@ -74,7 +74,7 @@
 
 ### 前置要求
 
-- **操作系统**：Windows（已在 Windows 11 实测）。依赖 Windows Credential Manager、`taskkill /T` 与随包的无窗口启动器 `bin/win32-x64/agy-launcher.exe`（透传句柄启动官方 `agy.exe`，不改写目标程序）。
+- **操作系统**：Windows（已在 Windows 10 实测；本版验证环境为 Windows 10 专业版 10.0.19045）。依赖 Windows Credential Manager、`taskkill /T` 与随包的无窗口启动器 `bin/win32-x64/agy-launcher.exe`（透传句柄启动官方 `agy.exe`，不改写目标程序）。
 - **Node.js**：`>= 20`，带 npm。
 - **DSH 宿主**：`^0.3.0-rc.2`（`engines.dsh`，即 ≥0.3.0-rc.2 且 <0.4.0-0）；peer 依赖同为 `^0.3.0-rc.2`。
 - **官方客户端**：本机已安装并登录 Google Antigravity CLI。插件按 `PINNED_AGY_VERSION = 1.5.28` 核对构建，用 `npm run agy:pin` 可自查（一致 exit 0／漂移 exit 1／读不到 exit 2）。
@@ -94,8 +94,8 @@ then re-run. Diagnose with: npx dsh-agy-cli doctor
 
 两种设置方式：
 
-- 单条命令临时设置：`DSH_HOME=F:\AgentData\dsh\data npm test`（POSIX shell 可用 `DSH_HOME=$(mktemp -d)`）
-- Windows 用户级持久设置：`setx DSH_HOME F:\AgentData\dsh\data`，新开终端生效
+- 单条命令临时设置：`DSH_HOME=<你的 DSH 数据目录> npm test`（POSIX shell 可用 `DSH_HOME=$(mktemp -d)`）
+- Windows 用户级持久设置：`setx DSH_HOME <你的 DSH 数据目录>`，新开终端生效
 
 缺 `DSH_HOME` 时 `npx dsh-agy-cli doctor` 报 `DSH_HOME_UNRESOLVED` 并给出建议，不 spawn `dsh --dump-config`、也不读 sessions registry；读路径（如面板读 overrides）只降级为空，不会因此把界面打成 500。
 
@@ -118,7 +118,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add dsh-agy-cli
 npm run build
 
 # 2. 挂载本地源码仓到 DSH profile（自动写入 link: 依赖并建立 Junction）
-npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
+npx @deepseek-ai/dsh plugin --profile desktop add link:<你的工作区>\dsh-agy-cli
 ```
 
 或者手动确认 / 建立目录 Junction（以 `desktop` profile 为例）：
@@ -126,8 +126,8 @@ npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
 ```powershell
 # 查看是否已建立 Junction 指向本地开发仓
 Get-Item "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-agy-cli" | Select-Object LinkType, Target
-# 实际数据目录若位于 F:\AgentData\dsh\data\profiles\desktop\node_modules\dsh-agy-cli，
-# 也可使用 cmd /c mklink /J <profile>\node_modules\dsh-agy-cli F:\defws\dsh-agy-cli
+# 实际数据目录若位于 <DSH_HOME>\profiles\desktop\node_modules\dsh-agy-cli，
+# 也可使用 cmd /c mklink /J <profile>\node_modules\dsh-agy-cli <你的工作区>\dsh-agy-cli
 ```
 
 ### 安装 Bundled Agent 预设（可选）
@@ -157,7 +157,7 @@ npx dsh-agy-cli doctor --profile desktop
 在本地终端直接探测运行中的 AGY Language Server 端口与模型配额，无需打开浏览器网页登录：
 
 ```powershell
-cd F:\defws\dsh-agy-cli
+cd <你的工作区>\dsh-agy-cli
 npm run quota
 ```
 

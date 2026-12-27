@@ -5,7 +5,7 @@
 
 Run your own Gemini account inside [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) on your existing subscription, with no separate API key: every turn is issued and signed by the official Antigravity CLI `agy.exe` over its official ACP channel — no reverse proxy, no protocol spoofing, no binary patching — and credentials stay in your local Windows Credential Manager. Tool execution, approvals, and the workspace sandbox remain with DSH, visible and interceptable at every step; quota is shown right in the panel and common settings are edited on the plugin detail page; a run that goes silent is cleaned up after 30 minutes by default.
 
-> **First, does this fit you?** Install and sign in the official `agy` on this machine and you are set; tested on Windows 11. If you have no Antigravity account, want multi-account rotation, or need macOS / Linux, this plugin is not for you.
+> **First, does this fit you?** Install and sign in the official `agy` on this machine and you are set; tested on Windows 10. If you have no Antigravity account, want multi-account rotation, or need macOS / Linux, this plugin is not for you.
 >
 > **The account side matches using the official client directly:** it only talks the ACP channel published by the official CLI itself; the plugin never parses web traffic. With no output, the idle budget closes the run; when a wall-clock ceiling is explicitly configured, it terminates along the tiered ladder — never a hang, never an orphan process.
 
@@ -74,7 +74,7 @@ Product principle 4 lands in engineering as: **an upgrade may break things, but 
 
 ### Prerequisites
 
-- **OS:** Windows (tested on Windows 11). Relies on Windows Credential Manager, `taskkill /T`, and the bundled console-free launcher `bin/win32-x64/agy-launcher.exe` (starts the official `agy.exe` with inherited handles without altering the target binary).
+- **OS:** Windows (tested on Windows 10; this release's verification environment was Windows 10 Pro 10.0.19045). Relies on Windows Credential Manager, `taskkill /T`, and the bundled console-free launcher `bin/win32-x64/agy-launcher.exe` (starts the official `agy.exe` with inherited handles without altering the target binary).
 - **Node.js:** `>= 20` with npm.
 - **DSH host:** `^0.3.0-rc.2` (`engines.dsh`, i.e. ≥0.3.0-rc.2 and <0.4.0-0); peer dependencies are also `^0.3.0-rc.2`.
 - **Official client:** Google Antigravity CLI installed and signed in on this machine. The build is checked against `PINNED_AGY_VERSION = 1.5.28`; `npm run agy:pin` reports 0 in sync / 1 drifted / 2 unreadable.
@@ -94,8 +94,8 @@ then re-run. Diagnose with: npx dsh-agy-cli doctor
 
 Two ways to set it:
 
-- Per command: `DSH_HOME=F:\AgentData\dsh\data npm test` (POSIX shell: `DSH_HOME=$(mktemp -d)`).
-- Persistent Windows user setting: `setx DSH_HOME F:\AgentData\dsh\data`, effective in new terminals.
+- Per command: `DSH_HOME=<your DSH data root> npm test` (POSIX shell: `DSH_HOME=$(mktemp -d)`).
+- Persistent Windows user setting: `setx DSH_HOME <your DSH data root>`, effective in new terminals.
 
 Without `DSH_HOME`, `npx dsh-agy-cli doctor` reports `DSH_HOME_UNRESOLVED` with advice, spawns no `dsh --dump-config`, and reads no sessions registry; read paths (such as the panel reading overrides) merely degrade to empty and never turn the UI into a 500.
 
@@ -118,7 +118,7 @@ A local checkout can be linked through a local path (DSH / pnpm creates a Window
 npm run build
 
 # 2. Mount the local checkout into the DSH profile (writes link: dependency and creates the Junction)
-npx @deepseek-ai/dsh plugin --profile desktop add link:F:/defws/dsh-agy-cli
+npx @deepseek-ai/dsh plugin --profile desktop add link:<your-workspace>\dsh-agy-cli
 ```
 
 Or verify / create the directory Junction by hand (desktop profile shown):
@@ -126,8 +126,8 @@ Or verify / create the directory Junction by hand (desktop profile shown):
 ```powershell
 # Check whether the Junction already points at the local checkout
 Get-Item "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-agy-cli" | Select-Object LinkType, Target
-# If the real data dir is F:\AgentData\dsh\data\profiles\desktop\node_modules\dsh-agy-cli,
-# you can also use: cmd /c mklink /J <profile>\node_modules\dsh-agy-cli F:\defws\dsh-agy-cli
+# If the real data dir is <DSH_HOME>\profiles\desktop\node_modules\dsh-agy-cli,
+# you can also use: cmd /c mklink /J <profile>\node_modules\dsh-agy-cli <your-workspace>\dsh-agy-cli
 ```
 
 ### Install bundled Agent templates (optional)
@@ -157,7 +157,7 @@ Checks install state, bundle declaration, agent presets, config resolution, and 
 Probe the running AGY Language Server port and model quota from a local terminal without logging in to a web page:
 
 ```powershell
-cd F:\defws\dsh-agy-cli
+cd <your-workspace>\dsh-agy-cli
 npm run quota
 ```
 
