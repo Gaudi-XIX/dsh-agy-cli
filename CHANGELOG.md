@@ -33,7 +33,7 @@
 
 本版同时将 `README.md`／`README.en.md` 的当前版本称谓（「今天是什么」「现役能力」及英文对应标题）由 `0.20.0` 更新为 `0.21.0`，0.20.0 的 ACP 迁移历史叙述保留；公开 README 中的作者本机绝对路径改为中性占位符，平台实测表述按本版验证环境改为 Windows 10。
 
-本版验证：在隔离空 `DSH_HOME` 下执行 `npm run verify` 全绿——`tsc --noEmit` 无错、`npm test` 的 build 与 `node scripts/run-tests.mjs` 784 项全通过（0 失败、0 取消、0 跳过，63.6 s；整条 verify 76 s）、`npm pack --dry-run` 生成 `dsh-agy-cli-0.21.0.tgz` 139 文件 / 381.4 kB（unpacked 1.3 MB，shasum `485f13c5a1cda93e31142e6ca7913e542fac0b70`）。实际环境：Windows 10 专业版 10.0.19045、Node v24.15.0、npm 11.12.1、AGY 1.5.28；完整原始输出留档于 DSBOT 文档 `docs/agy-021-verify-20261227.log`（1002 行 / 74396 B，未入 npm 包）。边界：`devDependencies` 仍为 `^0.2.0-rc.2`，本轮只收紧 `engines.dsh` 与 peerDependencies；本次 verify 是本地 typecheck、构建、单测与 pack dry-run，未在全新 DSH 0.3.0-rc.2 宿主上做安装 smoke，不能把全绿读成已在新宿主实测。
+本版验证：在隔离空 `DSH_HOME` 下执行 `npm run verify` 全绿——`tsc --noEmit` 无错、`npm test` 的 build 与 `node scripts/run-tests.mjs` 784 项全通过（0 失败、0 取消、0 跳过，63.6 s；整条 verify 76 s）、`npm pack --dry-run` 生成 `dsh-agy-cli-0.21.0.tgz` 139 文件。实际环境：Windows 10 专业版 10.0.19045、Node v24.15.0、npm 11.12.1、AGY 1.5.28。边界：`devDependencies` 仍为 `^0.2.0-rc.2`，本轮只收紧 `engines.dsh` 与 peerDependencies；本次 verify 是本地 typecheck、构建、单测与 pack dry-run，未做全新 DSH 0.3.0-rc.2 宿主安装 smoke；本次全绿只覆盖本地验证，不等于已在全新 DSH 0.3.0-rc.2 宿主上实测。
 
 ## [0.20.0] - 2026-12-20
 
