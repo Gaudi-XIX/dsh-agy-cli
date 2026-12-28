@@ -6,21 +6,25 @@
 
 ### 兼容基线
 
-`engines.dsh` 由 `^0.3.0-rc.2` 改为 `^0.3.0-rc.5`，即 ≥0.3.0-rc.5 且 <0.4.0-0；仍不接受 0.4.0-rc.1 及 0.4.x，也不再接受低于 0.3.0-rc.5 的版本。运行时逻辑未改：`src/`、`client/` 与构建脚本均未改动，本版没有新增、修复或删除任何运行时行为。
+`engines.dsh` 由 `^0.3.0-rc.2` 改为 `^0.3.0-rc.5`，即 ≥0.3.0-rc.5 且 <0.4.0-0；仍不接受 0.4.0-rc.1 及 0.4.x，也不再接受低于 0.3.0-rc.5 的版本。运行时逻辑未改：`src/`、`client/` 与构建脚本的功能代码均未改动（仅 `src/web/router.ts` 与 `scripts/run-tests.mjs` 两处注释改为中性表述，见「文档与版本」）；本版没有新增、修复或删除任何运行时行为，测试逻辑与现有失败提示也未改。
 
 `package.json` 的 `version` 由 `0.21.0` 改为 `0.21.1`；`package-lock.json` 按 lockfileVersion 3 同步顶层 `version`、`packages[""].version` 为 `0.21.1`，`packages[""].engines.dsh` 同步为 `^0.3.0-rc.5`，其余 lock 内容不变。
 
-`peerDependencies` 与 `devDependencies` 未改：peer 仍按 `package.json` 现值（`@deepseek-ai/dsh-attachment`、`@deepseek-ai/dsh-brand`、`@deepseek-ai/dsh-invariants`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-timeout` 为 `^0.3.0-rc.2`，`@deepseek-ai/cordis` 为 `^4.0.1`），dev 仍为 `^0.2.0-rc.2`；这不代表这些包都有 0.3.0-rc.5 发布，也不代表 peer 已对齐到 rc.5。本轮只改 `engines.dsh` 的宿主基线，没有新增或改写 peer 要求。
+`peerDependencies` 与 `devDependencies` 未改：peer 仍按 `package.json` 现值（`@deepseek-ai/dsh-attachment`、`@deepseek-ai/dsh-brand`、`@deepseek-ai/dsh-invariants`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-timeout` 为 `^0.3.0-rc.2`，`@deepseek-ai/cordis` 为 `^4.0.1`）；DSH 系 `devDependencies`（6 个 `@deepseek-ai/dsh-*`：`dsh-attachment`、`dsh-brand`、`dsh-invariants`、`dsh-llm`、`dsh-settings`、`dsh-timeout`）仍为 `^0.2.0-rc.2`，其余 dev 工具依赖（`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`、`@types/node`、`typescript`）未改。这不代表这些包都有 0.3.0-rc.5 发布，也不代表 peer 已对齐到 rc.5。本轮依赖声明只改 `engines.dsh` 的宿主基线，没有新增或改写 peer 要求。
 
 ### 文档与版本
 
 `README.md` 与 `README.en.md` 的现行兼容声明同步为 DSH `^0.3.0-rc.5`（`engines.dsh`，即 ≥0.3.0-rc.5 且 <0.4.0-0）；peer 依赖改为指向 `package.json`（英文对应 `peer dependencies are listed in package.json`），不再说 peer 依赖同为 rc.5。前置要求与「宿主版本」／Host version 表格行的 DSH 基线同步更新，AGY 1.5.28、Node `>= 20` 等其它内容未动。当前版本称谓（「今天是什么」「现役能力」及英文对应标题）由 `0.21.0` 更新为 `0.21.1`；两篇 README 的历史叙述与 `docs/` 历史文档未动。
 
+`src/web/router.ts` 中关于不回落开发机绝对路径的注释去掉了含具体绝对路径的示例，改为中性表述，不改变运行时逻辑与对外行为；按标准构建流程重建后，包内产物不再含该路径，版本仍为 `0.21.1`。
+
+同时清理 `scripts/run-tests.mjs` 注释中的开发机绝对路径与内部归档路径引用，只保留「判定依据来自历史归档、仓内原本查不到」的原意；不改测试运行逻辑与现有失败提示。
+
 `tests/changelog-top-section-guard.test.mjs` 的版本标题解析扩展为同时接受旧式 `## [x.y.z] - YYYY-MM-DD` 与新式 `## x.y.z — YYYY-MM-DD`（em dash，U+2014），既有断言未放宽：顶部版本节仍须与 `package.json` 版本一致、版本节仍严格降序、顶部节内每条 `- ` 条目仍须带提交锚、`Added`／`Changed`／`Fixed` 子节仍须非空、`cf680c6` 仍须落在 0.18.0 节内。本版条目因此只用段落与本节名书写，不写 `- ` 列表项。
 
 ### 本版验证
 
-在隔离空 `DSH_HOME` 下执行 `npm run verify`，退出码 0：`npm run typecheck`（`tsc -p tsconfig.json --noEmit`）无输出、无类型错误；`npm test` 的 `npm run build` 与 `node scripts/run-tests.mjs` 共 784 项，784 pass、0 fail、0 cancelled、0 skipped、0 todo，`duration_ms` 63407.87（约 63.4 s）；`npm pack --dry-run` 生成 `dsh-agy-cli-0.21.1.tgz`，共 139 个文件；整条 verify 墙钟约 74.5 s。实际环境：Windows 10 专业版 10.0.19045.6466、Node v24.15.0、npm 11.12.1、AGY 1.5.28。测试中对真实 AGY 的调用仅限本机已安装 `agy.exe models` 的模型目录探测（子进程审计：整轮 4 次，分别单跑取证为 `tests/agy-provider.test.mjs` 1 次、`tests/dsh-runtime-smoke.test.mjs` 3 次），没有真实 `agy acp` 会话或模型轮次；其余测试进程为 Node 夹具、桩或故意不存在的路径。本次 verify 是本地 typecheck、构建、单测与 pack dry-run，未做全新 DSH 0.3.0-rc.5 宿主安装 smoke 或真机端到端；`peerDependencies` 与 `devDependencies` 仍为旧区间，本次全绿只覆盖本地验证，不等于已在全新 DSH 0.3.0-rc.5 宿主上实测。
+在隔离空 `DSH_HOME` 下执行 `npm run verify`，退出码 0：`npm run typecheck`（`tsc -p tsconfig.json --noEmit`）无输出、无类型错误；`npm test` 的 `npm run build` 与 `node scripts/run-tests.mjs` 共 784 项，`tests 784`、`pass 784`、`fail 0`、`cancelled 0`、`skipped 0`、`todo 0`；`npm pack --dry-run` 生成 `dsh-agy-cli-0.21.1.tgz`，共 139 个文件。实际环境：Windows 10 专业版 10.0.19045.6466、Node v24.15.0、npm 11.12.1、AGY 1.5.28。测试中对真实 AGY 的调用仅限本机已安装 `agy.exe models` 的模型目录探测（子进程审计：整轮 4 次，分别单跑取证为 `tests/agy-provider.test.mjs` 1 次、`tests/dsh-runtime-smoke.test.mjs` 3 次），没有真实 `agy acp` 会话或模型轮次；其余测试进程为 Node 夹具、桩或故意不存在的路径。本次 verify 是本地 typecheck、构建、单测与 pack dry-run，未做全新 DSH 0.3.0-rc.5 宿主安装 smoke 或真机端到端；`peerDependencies` 与 `devDependencies` 仍为旧区间，本次全绿只覆盖本地验证，不等于已在全新 DSH 0.3.0-rc.5 宿主上实测。
 
 ## [0.21.0] - 2026-12-27
 

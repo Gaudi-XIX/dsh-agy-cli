@@ -902,10 +902,10 @@ export function setupWebRoutes(ctx: Context, activeConfig: ConfigType, modelDisc
 
       sendJson(res, 200, {
         plugin: 'dsh-agy-cli',
-        // Never fall back to a developer's absolute path: this value ships to
-        // every panel and used to leak `F:\AgentData\antigravity\cli\agy.exe`
-        // into every user's settings page. Empty agyPath means "auto-discover",
-        // so report what the spawn path actually resolves to.
+        // Never fall back to a hard-coded absolute path: this value ships to
+        // every panel, so a machine-specific install location must not appear
+        // in any user's settings page. Empty agyPath means "auto-discover";
+        // report only what the spawn path actually resolves to.
         bin: reportAgyBin(activeConfig.agyPath),
         version: CLOUD_CODE_API_VERSION,
         enabled: readConfigFlag(activeConfig.enabled),

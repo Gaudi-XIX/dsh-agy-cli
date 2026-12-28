@@ -13,8 +13,7 @@ if (files.length === 0) {
   process.exitCode = 1
 } else {
   // 【依据出处】
-  // F:/defws/.agents/flow/agy-round2-orchestration-20261201.md §4.1（已归档文档；仓内原本
-  // 查不到这个依据，所以钉在这个数字旁边）。
+  // 判定依据来自历史归档（不在仓内；仓内原本查不到这个依据，所以把数字钉在这里）。
   //
   // 【同 HEAD 下 node --test tests/*.test.mjs 实测读数】
   // 单路（隔离 DSH_HOME）：536 pass / 0 fail，36.3s。
