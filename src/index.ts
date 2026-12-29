@@ -82,6 +82,7 @@ export type {
   DshSessionLike,
   DshSessionState,
   DshSessionStoreLike,
+  DshWorkspaceEnvironmentStoreLike,
   DshWorkspaceLike,
   DshWorkspaceRegistryLike,
   DshWorkspaceState,

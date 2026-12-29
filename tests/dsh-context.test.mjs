@@ -190,6 +190,109 @@ test('resolveDshContext tolerates a new-session registry lag when canonical cwd 
   assert.equal(snapshot.sessionState, 'trusted')
 })
 
+/** DSH 0.4 shape: the workspace record names no directory; its default environment holds one. */
+function v4WorkspaceContext(cwd) {
+  const session = { id: 'session-v4', header: { id: 'session-v4', cwd }, events: [] }
+  const workspace = {
+    id: 'workspace-v4',
+    title: 'v4',
+    defaultEnvironmentId: 'environment-v4',
+    sessionIds: [session.id],
+  }
+  const context = lookup({
+    sessions: { get: id => id === session.id ? session : undefined },
+    workspaceRegistry: {
+      resolveByPath: async path => {
+        assert.equal(path, cwd)
+        return workspace
+      },
+      environments: {
+        mainDirectory: id => {
+          assert.equal(id, workspace.defaultEnvironmentId)
+          return cwd
+        },
+      },
+    },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: cwd }) },
+    permissionPresets: { current: () => 'workspace-write' },
+    approval: { config: { policy: 'ask' }, overrideOf: () => undefined },
+  })
+  return { session, context }
+}
+
+test('resolveDshContext trusts a DSH 0.4 workspace through its default environment', async () => {
+  const cwd = await realpath(process.cwd())
+  const { session, context } = v4WorkspaceContext(cwd)
+
+  const snapshot = await resolveDshContext(context, { sessionId: session.id, toolSchemaCount: 2 })
+
+  assert.deepEqual(snapshot, {
+    state: 'ready',
+    sessionState: 'trusted',
+    workspaceState: 'trusted',
+    sandboxMode: 'workspace-write',
+    permissionPreset: 'workspace-write',
+    approvalPolicy: 'ask',
+    toolSchemaCount: 2,
+  })
+  assert.equal(Object.isFrozen(snapshot), true)
+  assert.equal(JSON.stringify(snapshot).includes(cwd), false)
+})
+
+test('resolveDshContext fails closed for an untrustworthy DSH 0.4 workspace record', async () => {
+  const cwd = await realpath(process.cwd())
+  const elsewhere = await realpath(tmpdir())
+  const session = { id: 'session-v4', header: { id: 'session-v4', cwd }, events: [] }
+  const workspace = {
+    id: 'workspace-v4',
+    title: 'v4',
+    defaultEnvironmentId: 'environment-v4',
+    sessionIds: [session.id],
+  }
+  const base = {
+    sessions: { get: id => id === session.id ? session : undefined },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: cwd }) },
+    permissionPresets: { current: () => 'workspace-write' },
+    approval: { config: { policy: 'ask' }, overrideOf: () => undefined },
+  }
+  const untrustworthy = [
+    ['missing environment record', {
+      resolveByPath: async () => workspace,
+      environments: { mainDirectory: () => { throw new Error('no environment has the id') } },
+    }],
+    ['environment main directory elsewhere', {
+      resolveByPath: async () => workspace,
+      environments: { mainDirectory: () => elsewhere },
+    }],
+    ['environment main directory not a usable directory', {
+      resolveByPath: async () => workspace,
+      environments: { mainDirectory: () => 'relative-directory' },
+    }],
+    ['workspace record carrying neither directory shape', {
+      resolveByPath: async () => ({ id: 'workspace-v4', title: 'v4', sessionIds: [session.id] }),
+      environments: { mainDirectory: () => cwd },
+    }],
+    ['default environment id without an environment store', {
+      resolveByPath: async () => workspace,
+    }],
+    ['environment store without a main directory reader', {
+      resolveByPath: async () => workspace,
+      environments: {},
+    }],
+  ]
+
+  for (const [label, workspaceRegistry] of untrustworthy) {
+    await assert.rejects(
+      () => resolveDshContext(lookup({ ...base, workspaceRegistry }), {
+        sessionId: session.id,
+        toolSchemaCount: 1,
+      }),
+      error => error instanceof DshContextError && error.code === 'DSH_WORKSPACE_MISMATCH',
+      label,
+    )
+  }
+})
+
 test('diagnoseDshContext returns only allowlisted capability labels', async () => {
   const { context, cwd } = await trustedContext()
   const report = await diagnoseDshContext(context, { sessionId: 'session-1', toolSchemaCount: 2 })

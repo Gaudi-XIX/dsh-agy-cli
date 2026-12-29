@@ -178,6 +178,7 @@ header.cwd (canonical) → workspaceRegistry.resolveByPath(cwd) → sandboxPolic
 - `dsh-owned` 下 `workspaceRoot` 不再读取（`resolveAgyAgentRuntime` 强制 `undefined`），`doctor v5` 报告 `workspaceSource: dsh-session-cwd` 与 `DEPRECATED_WORKSPACE_ROOT` warning。
 - 文本无需 workspace；有工具但无 workspace 时返回 `DSH_WORKSPACE_MISMATCH` 可操作错误，`doctor` 提示“请先在 DSH 中打开项目文件夹”。
 - 权限/沙箱仍由 DSH `read-only / workspace-write / danger-full-access` 与 `approval` 决定。
+- DSH 0.4 起 workspace 实体不再自带 `path`，也不再有 `status()`：`resolveByPath` 只返回带 `defaultEnvironmentId` 的记录，目录要经 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 读取。`resolveDshContext` 按实体形状探测两种口径（0.4 环境主目录 / 0.3 `path`+`status()`），两种口径都用本仓自己的 canonical 目录与 cwd 比对，判据强度不变；读数见 [DSH 0.4 工作区兼容证据](evidence/dsh-0.4-workspace-compat-20261230.md)。
 
 ### 模型平权
 

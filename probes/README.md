@@ -13,6 +13,19 @@ node probes/agy-plugin-probe.mjs --self-check                                   
 
 参数：`--mode verify|save|all`、`--log`（默认 `./web.log`）、`--url` / `--token`（覆盖无 log 场景）、`--cdp-port`（默认 9333，上一轮 attach 常占住它）、`--tag`（默认 `probe`）、`--out`（默认 cwd）、`--viewport`（默认 1600x1200）、`--self-check`。
 
+## dsh-workspace-shape.mjs —— DSH 0.4 工作区形状只读探针
+
+验的事：在**运行中**宿主的工作区记录（`storages/workspace.json` 的 `workspaces`／`environments` 表）上跑 `lib/dsh/context.js` 的 `resolveDshContext`，确认 0.4 的 `defaultEnvironmentId` + `environments.mainDirectory` 形状能被信任，且不可信环境仍以 `DSH_WORKSPACE_MISMATCH` fail closed。
+
+```bash
+npm run build   # 探针 import 仓内 lib/dsh/context.js
+DSH_HOME=D:/AgentData/dsh/data node probes/dsh-workspace-shape.mjs \
+  --session-file D:/AgentData/dsh/data/sessions/--D-DSBOT--/session-<uuid>/session.v4.jsonl.zstd
+# 不给 --session-file 时用 --cwd（默认 process.cwd）与 workspace.sessionIds[0] 合成会话头
+```
+
+只读：仅读取 `workspace.json` 与给定的会话日志（zstd 解压首行取 header），不写宿主状态、不重启宿主。退出码：0 = 修复后 `ready` 且旧判据会失败且负面控制为 mismatch / 1 = 断言失败 / 2 = 环境不足。读数归档见 `docs/evidence/dsh-0.4-workspace-compat-20261230.md`。
+
 ## 前置
 
 - 一个**隔离**的 DSH 实例（别打用户现役宿主）：`DSH_HOME=F:/AgentData/shared/_probehome`，装本仓 `link:F:/defws/dsh-agy-cli`，`dsh web --port 0 --no-open` 后从 stdout / web.log 取 `http://127.0.0.1:<port>/?token=...`。DSH_HOME 必须是 Windows 风格路径。

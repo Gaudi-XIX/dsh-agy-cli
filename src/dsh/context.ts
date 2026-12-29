@@ -35,14 +35,31 @@ export interface DshSessionStoreLike {
   get(id: string): DshSessionLike | undefined
 }
 
+/**
+ * DSH 0.4 `workspaceRegistry.environments` reader: the directory a workspace
+ * starts its new Sessions in. One workspace owns exactly one environment as
+ * its default, and that environment's first resource is the main directory.
+ */
+export interface DshWorkspaceEnvironmentStoreLike {
+  mainDirectory(id: string): string
+}
+
 export interface DshWorkspaceLike {
+  /** DSH 0.3 workspace entity: the record's own directory and its condition. */
   readonly path?: string
   readonly sessionIds?: readonly string[]
   status?(): Promise<'ok' | 'missing-dir' | string>
+  /**
+   * DSH 0.4 workspace entity: the record names no directory of its own and
+   * carries no status; it names the default environment that holds them.
+   */
+  readonly defaultEnvironmentId?: string
 }
 
 export interface DshWorkspaceRegistryLike {
   resolveByPath(path: string): Promise<DshWorkspaceLike | undefined>
+  /** DSH 0.4: the environment records behind each workspace's default environment. */
+  readonly environments?: DshWorkspaceEnvironmentStoreLike
 }
 
 export interface DshSandboxPolicyLike {
@@ -321,6 +338,39 @@ async function canonicalDirectory(value: string): Promise<string> {
   return canonical
 }
 
+/**
+ * Read the directory a resolved workspace record stands for. DSH 0.4 moved
+ * the directory out of the workspace record: the record names its default
+ * environment and `environments.mainDirectory` reads the physical directory.
+ * DSH 0.3 kept the directory on the record and reported its condition through
+ * `status()`. Which shape the Host provides is detected from the seam itself,
+ * never from a version string, so either API binds to the same trust check.
+ * @param registry - the registry that resolved the workspace.
+ * @param workspace - the resolved workspace entity.
+ * @returns the directory, or undefined when the Host exposes neither shape.
+ */
+function workspaceDirectoryOf(
+  registry: DshWorkspaceRegistryLike,
+  workspace: DshWorkspaceLike,
+): string | undefined {
+  if (typeof workspace.path === 'string') return workspace.path
+  const environmentId = workspace.defaultEnvironmentId
+  const environments = registry.environments
+  if (typeof environmentId !== 'string' || typeof environments?.mainDirectory !== 'function') {
+    return undefined
+  }
+  let directory: unknown
+  try {
+    // The workspace owns this environment and deletes it with itself; a
+    // missing record means the workspace no longer describes a trusted
+    // directory and must fail closed like a mismatched one.
+    directory = environments.mainDirectory(environmentId)
+  } catch {
+    throw new DshContextError(DSH_WORKSPACE_MISMATCH_CODE)
+  }
+  return typeof directory === 'string' ? directory : undefined
+}
+
 function toolCount(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0
   return Math.trunc(value)
@@ -539,12 +589,12 @@ export async function resolveDshContext(
   } catch {
     throw new DshContextError(DSH_WORKSPACE_UNAVAILABLE_CODE)
   }
-  if (workspace === undefined || typeof workspace.path !== 'string') {
-    throw new DshContextError(DSH_WORKSPACE_MISMATCH_CODE)
-  }
+  if (workspace === undefined) throw new DshContextError(DSH_WORKSPACE_MISMATCH_CODE)
+  const workspaceDirectory = workspaceDirectoryOf(workspaceRegistry, workspace)
+  if (workspaceDirectory === undefined) throw new DshContextError(DSH_WORKSPACE_MISMATCH_CODE)
   let canonicalWorkspacePath: string
   try {
-    canonicalWorkspacePath = await canonicalDirectory(workspace.path)
+    canonicalWorkspacePath = await canonicalDirectory(workspaceDirectory)
   } catch {
     throw new DshContextError(DSH_WORKSPACE_MISMATCH_CODE)
   }
@@ -553,7 +603,10 @@ export async function resolveDshContext(
   }
   // The canonical session cwd is the trust binding. workspace.sessionIds is
   // eventually consistent for a newly-created session and must not turn an
-  // otherwise matching workspace into a transient mismatch.
+  // otherwise matching workspace into a transient mismatch. A DSH 0.4 record
+  // carries no status at all: the trust check there is the environment's main
+  // directory resolving to the canonical cwd, which the registry itself also
+  // compares when it resolves the path.
   if (workspace.status !== undefined) {
     let status: string
     try {
