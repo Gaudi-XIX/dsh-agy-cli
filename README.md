@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-agy-cli)](https://www.npmjs.com/package/dsh-agy-cli)
 [![license](https://img.shields.io/github/license/Gaudi-XIX/dsh-agy-cli)](LICENSE)
 
-在 [DSH](https://github.com/deepseek-ai/deepseek-harness) 里直接用你本机已登录的 Gemini 账号跑模型：每一轮请求由官方 Antigravity CLI 的 `agy.exe` 经官方 ACP 通道自己发出并签名，不反代、不模拟协议、不改二进制，凭据留在你本机的 Windows 凭据管理器；工具执行、权限审批和工作区沙箱仍归 DSH，每一步可见可拦；额度在面板里直接看，常用项在插件详情页里改；无输出默认 30 分钟自动收尾。走原来的套餐，不用另配 API Key。
+封号风险对齐官方客户端：每轮请求由官方 `agy.exe` 自己发出、自己签名，插件碰不到你的账号，凭据留在你本机的 Windows 凭据管理器。Gemini 只提供大脑，Harness 工具层还是你的 DSH：工具执行、权限审批、工作区沙箱全在 DSH 手里，每一步可见可拦；额度在面板里直接看，常用项在插件详情页里改；无输出默认 30 分钟自动收尾。走原来的套餐，不用另配 API Key。不反代、不模拟协议、不改二进制、不账号池。
 
 > **先看你符不符合**：本机装好并登录官方 `agy` 就能用，已在 Windows 10 实测。没有 Antigravity 账号、想多账号轮换、或要在 macOS / Linux 上跑的，这插件不做。
 >
