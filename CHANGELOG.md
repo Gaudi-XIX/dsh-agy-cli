@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.21.2 — 2026-12-30
+
+> 产品对齐（PRODUCT.md 第 1–4 条）：本版只修 DSH 0.4 工作区记录的目录读取，不改变入口账号、凭据、审批和工具执行路径；入口仍是用户本机已登录的 Gemini 账号，经官方 AGY 发出并签名，工具执行与审批仍归 DSH。第 4 条对应「升级可以改坏，不许坏得无声」：DSH 0.4 把工作区目录从工作区记录迁到默认环境的 mainDirectory，旧代码会报 DSH_WORKSPACE_MISMATCH；本版按实际 API 形状检测并 fail-closed，不按版本号猜，未放宽工作区信任校验。
+
+### 兼容修复
+
+`src/dsh/context.ts` 增加 `workspaceDirectoryOf`：有旧 `path` 继续用；没有 `path` 时读 `defaultEnvironmentId` → `registry.environments.mainDirectory(id)`，读不到、抛错或不是字符串一律按工作区不匹配拒绝，不猜目录；`src/index.ts` 同步接线。对应提交 `1850f5e`。本版不改 `src/` 的其它运行时行为，不改 `engines.dsh`、peer、依赖与账号/凭据路径。
+
+### 验证
+
+`npm test` 最终树：786 tests / 786 pass / 0 fail / 0 skipped，exit 0（Windows 10 专业版 10.0.19045.6466、Node v24.15.0、npm 11.12.1、AGY 1.5.28）。本版没有在全新 DSH 0.4.0-rc.2 宿主上做安装 smoke 或真机端到端；证据是本地构建、单测与 pack dry-run。
+
 ## 0.21.1 — 2026-12-28
 
 > 产品对齐（PRODUCT.md 第 1–4 条）：本版是补丁版，不改运行时与产品行为，不新增、修改或废止 PRODUCT.md 的任何原则，也不新增账号或凭据行为，只把宿主兼容基线写明。入口仍是本机已登录的 Gemini 账号，经官方 AGY 发出并签名；本版没有新增账号、号池或 API Key，也没有改动凭据的读取、存储或续期。工具执行与权限审批仍归 DSH，本版没有改动审批流程。第 4 条只对应「显式声明兼容边界，不让不兼容版本静默进入」：`engines.dsh` 写明 `^0.3.0-rc.5`（≥0.3.0-rc.5 且 <0.4.0-0），低于 0.3.0-rc.5 的版本与 0.4.x 都不在声明范围内。这是声明层面的兼容边界，不等于已实测或已修复任何升级问题，本版也没有在全新 DSH 0.3.0-rc.5 宿主上做安装 smoke 或真机端到端验证。

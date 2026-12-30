@@ -17,7 +17,7 @@ Run your own Gemini account inside [DeepSeek Harness (DSH)](https://github.com/d
 
 ---
 
-## What it is today (0.21.1, ACP transport)
+## What it is today (0.21.2, ACP transport)
 
 0.20.0 replaced the transport layer with official ACP. The old print / stream-json transports, the persistent worker pool, and the 0.18–0.19 PreToolUse tool-gate sandbox (`src/agy/hook-gate.ts`) were retired with that migration; everything below is the path that actually runs in current source.
 
@@ -50,7 +50,7 @@ Product principle 4 lands in engineering as: **an upgrade may break things, but 
 
 ---
 
-## Live capabilities (0.21.1)
+## Live capabilities (0.21.2)
 
 1. **Tiered timeout termination (optional wall clock + idle backstop + tree kill):** wall-clock `timeoutMs` is off by default; omitted or `0` means no ceiling. The idle budget `idleTimeoutMs` defaults to `1_800_000` ms (30 minutes without output), re-armed on every output line, and `0` disables it. On a hit the run gets stdin closed and a terminate signal, a 3s grace window (`WATCHDOG_GRACEFUL_MS = 3_000`), then process-tree termination (Windows `taskkill /pid <pid> /t /f`, POSIX process-group `SIGKILL`). The idle clock pauses while the host runs a tool and re-arms the full budget afterwards (`src/agy/process.ts`, `src/agy/idle-gate.ts`).
 2. **History fingerprint protection (resume mode):** each turn records a DSH history prefix fingerprint and adjudicates a mismatch three ways — history edited ⇒ drop the binding and rebuild from full history; DSH context compaction (message count strictly smaller and the old tail summary uniquely and contiguously present in the new history) ⇒ keep the binding and continue incrementally; host in-place trimming of tool result text (message count unchanged, trim projection hash unchanged, tool result text strictly shorter) ⇒ keep the binding and continue incrementally; any other shape drops the binding (`src/provider/agy.ts`).
